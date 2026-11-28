@@ -9,6 +9,8 @@ internal data class MessagingLine(
   val text: String,
   val time: Long,
   val sender: String,
+  val dataUri: String = "",
+  val mimeType: String = "",
 )
 
 internal data class ParsedNotice(
@@ -20,6 +22,9 @@ internal data class ParsedNotice(
   val matchDeletionByTime: Boolean,
   /** Prévia única, quando o WhatsApp não mandou a lista de mensagens. */
   val singleFallback: Boolean,
+  /** Anexo de áudio desta linha, se o WhatsApp o colocou no aviso. */
+  val dataUri: String = "",
+  val mimeType: String = "",
 )
 
 /**
@@ -51,6 +56,8 @@ internal object NotificationContent {
         receivedAt = if (timed) line.time else postTime,
         matchDeletionByTime = timed,
         singleFallback = false,
+        dataUri = line.dataUri,
+        mimeType = line.mimeType,
       )
     }
     if (fromMessaging.isNotEmpty()) return fromMessaging
@@ -108,7 +115,30 @@ internal object NotificationContent {
     val sender = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty().ifBlank {
       personName(bundle)
     }
-    return MessagingLine(text = text, time = time, sender = sender)
+    val nested = bundle.getBundle("extras")
+    val dataUri = readUri(bundle, "uri").ifBlank { readUri(bundle, "dataUri") }
+      .ifBlank { nested?.let { readUri(it, "uri") }.orEmpty() }
+      .ifBlank { nested?.let { readUri(it, "dataUri") }.orEmpty() }
+    val mimeType = bundle.getString("type").orEmpty()
+      .ifBlank { bundle.getString("dataMimeType").orEmpty() }
+      .ifBlank { nested?.getString("type").orEmpty() }
+      .ifBlank { nested?.getString("dataMimeType").orEmpty() }
+    return MessagingLine(
+      text = text,
+      time = time,
+      sender = sender,
+      dataUri = dataUri,
+      mimeType = mimeType,
+    )
+  }
+
+  private fun readUri(bundle: Bundle, key: String): String {
+    val value = bundle.get(key) ?: return ""
+    return when (value) {
+      is android.net.Uri -> value.toString()
+      is CharSequence -> value.toString()
+      else -> ""
+    }.trim()
   }
 
   private fun personName(bundle: Bundle): String {

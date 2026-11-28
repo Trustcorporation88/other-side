@@ -143,6 +143,37 @@ class CapturedMessageLogTest {
   }
 
   @Test
+  fun `atualizacao sem anexo nao apaga o status de audio ja salvo`() {
+    val stored = CapturedMessageLog.incorporate(
+      JSONArray(),
+      listOf(notice("voz", "Mensagem de voz (0:52)", 1_000, audioStatus = "saved")),
+    )
+    val next = CapturedMessageLog.incorporate(
+      stored.records,
+      listOf(notice("voz", "Mensagem de voz (0:52)", 1_000, audioStatus = "not_provided")),
+    )
+
+    assertEquals(1, next.records.length())
+    assertEquals("Mensagem de voz (0:52)", next.records.getJSONObject(0).getString("message"))
+    assertEquals("saved", next.records.getJSONObject(0).getString("audioStatus"))
+  }
+
+  @Test
+  fun `audio salvo nao volta para acessivel quando o aviso e reentregue`() {
+    val stored = CapturedMessageLog.incorporate(
+      JSONArray(),
+      listOf(notice("voz", "🎤 Mensagem de voz (0:28)", 2_000, audioStatus = "accessible")),
+    )
+    val next = CapturedMessageLog.incorporate(
+      stored.records,
+      listOf(notice("voz", "🎤 Mensagem de voz (0:28)", 2_000, audioStatus = "saved")),
+    )
+
+    assertEquals("saved", next.records.getJSONObject(0).getString("audioStatus"))
+    assertEquals("🎤 Mensagem de voz (0:28)", next.records.getJSONObject(0).getString("message"))
+  }
+
+  @Test
   fun `se o texto chegar depois do aviso, o aviso nao fica no lugar`() {
     val stored = CapturedMessageLog.incorporate(JSONArray(), listOf(notice("aviso", "Mensagem apagada", 1_000)))
     val next = CapturedMessageLog.incorporate(
@@ -161,6 +192,7 @@ class CapturedMessageLogTest {
     text: String,
     time: Long,
     matchDeletionByTime: Boolean = true,
+    audioStatus: String = "not_applicable",
   ): IncomingCapture = IncomingCapture(
     notification = CapturedNotification(
       id = id,
@@ -170,6 +202,7 @@ class CapturedMessageLogTest {
       receivedAt = time,
       packageName = "com.whatsapp.w4b",
       isDemo = false,
+      audioStatus = audioStatus,
     ),
     matchDeletionByTime = matchDeletionByTime,
   )

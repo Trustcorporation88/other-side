@@ -12,6 +12,8 @@ internal object AudioAttachmentDiagnostics {
   const val NOT_PROVIDED = "not_provided"
   const val NOT_ACCESSIBLE = "not_accessible"
   const val ACCESSIBLE = "accessible"
+  /** O arquivo do aviso já foi copiado para o armazenamento do app. */
+  const val SAVED = "saved"
 
   fun inspect(context: Context, extras: Bundle, notificationText: String): String {
     val attachments = extractAttachments(extras)

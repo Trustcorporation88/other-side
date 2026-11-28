@@ -44,9 +44,8 @@ function formatNotificationTime(timestamp: number) {
 }
 
 function getAudioStatusLabel(status: string) {
-  if (status === 'accessible') return 'TESTE: áudio acessível neste aviso. Ainda não foi salvo.';
-  if (status === 'not_accessible') return 'TESTE: o aviso aponta um áudio, mas o Android bloqueou o acesso.';
-  if (status === 'not_provided') return 'TESTE: o WhatsApp não incluiu o arquivo de áudio no aviso.';
+  if (status === 'not_accessible') return 'O aviso aponta um áudio, mas o Android bloqueou o acesso.';
+  if (status === 'accessible') return 'O áudio veio no aviso, mas não foi possível copiá-lo.';
   return null;
 }
 
@@ -202,6 +201,7 @@ export default function MessagesScreen() {
             {filteredNotifications.map((notification) => {
               const mediaKind = mediaKindOfMessage(notification.message);
               const mediaId = mediaKind ? mediaByMessage.get(notification.id) : undefined;
+              const audioStatusLabel = mediaId ? null : getAudioStatusLabel(notification.audioStatus);
               return (
                 <Pressable
                   key={notification.id}
@@ -227,11 +227,9 @@ export default function MessagesScreen() {
                         : 'Apagada no WhatsApp. O texto guardado continua aqui.'}
                     </Text>
                   ) : null}
-                  {getAudioStatusLabel(notification.audioStatus) && (
-                    <Text style={styles.audioDiagnostic}>
-                      {getAudioStatusLabel(notification.audioStatus)}
-                    </Text>
-                  )}
+                  {audioStatusLabel ? (
+                    <Text style={styles.audioDiagnostic}>{audioStatusLabel}</Text>
+                  ) : null}
                   {mediaKind && mediaId ? (
                     <View style={styles.mediaAction}>
                       <Text style={styles.mediaActionText}>
@@ -239,7 +237,7 @@ export default function MessagesScreen() {
                       </Text>
                       <Text style={styles.mediaActionArrow}>›</Text>
                     </View>
-                  ) : mediaKind ? (
+                  ) : mediaKind && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>
                       Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).
                     </Text>

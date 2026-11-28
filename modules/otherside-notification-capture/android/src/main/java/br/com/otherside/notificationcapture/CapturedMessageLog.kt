@@ -43,10 +43,19 @@ internal object CapturedMessageLog {
     val message = if (keepOther) other.message else preferred.message.ifBlank { other.message }
     val sawPlaceholder = DeletedMessage.isPlaceholder(preferred.message) ||
       DeletedMessage.isPlaceholder(other.message)
+    val audioStatus = if (
+      preferred.audioStatus == AudioAttachmentDiagnostics.SAVED ||
+      other.audioStatus == AudioAttachmentDiagnostics.SAVED
+    ) {
+      AudioAttachmentDiagnostics.SAVED
+    } else {
+      preferred.audioStatus
+    }
     return preferred.copy(
       message = message,
       deleted = preferred.deleted || other.deleted || sawPlaceholder,
       textPreserved = !DeletedMessage.isPlaceholder(message),
+      audioStatus = audioStatus,
     )
   }
 
