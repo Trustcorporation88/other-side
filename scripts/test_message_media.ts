@@ -136,6 +136,30 @@ test('ligação guardada sobrevive à saída da mensagem e da mídia do aparelho
   assert.equal(later.mediaById.get('a')?.fileName, 'PTT-20261114-WA0001.opus');
 });
 
+test('nota de voz sem nome de arquivo liga pelo horário e não cruza de conta', () => {
+  const links = linkMessagesToMedia(
+    [
+      message('pessoal', 'Mensagem de voz (0:52)', 0, {
+        sender: 'Alexandre Corretor',
+        conversation: 'Alexandre Corretor',
+      }),
+      message('business', 'Mensagem de voz (0:28)', 1, {
+        packageName: 'com.whatsapp.w4b',
+        sender: 'Loja',
+        conversation: 'Loja',
+      }),
+    ],
+    [
+      media('voz', 'voz-1731600000000.opus', 'audio', 0),
+      media('biz', 'PTT-20261114-WA0009.opus', 'audio', 1, { sourcePackage: 'com.whatsapp.w4b' }),
+      media('outra-conta', 'AUD-20261114-WA0001.opus', 'audio', 0, { sourcePackage: 'com.whatsapp.w4b' }),
+    ],
+  );
+  assert.equal(links.mediaByMessage.get('pessoal'), 'voz');
+  assert.equal(links.mediaByMessage.get('business'), 'biz');
+  assert.equal(links.senderByMedia.get('voz')?.sender, 'Alexandre Corretor');
+});
+
 test('rótulo do remetente inclui o grupo só quando difere', () => {
   assert.equal(senderLabel({ sender: 'Ana', conversation: 'Ana' }), 'Ana');
   assert.equal(senderLabel({ sender: 'Ana', conversation: 'Família' }), 'Ana · Família');

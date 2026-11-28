@@ -85,6 +85,17 @@ class WhatsAppAudioPreserverTest {
   }
 
   @Test
+  fun `a varredura nao ignora arquivo que acabou de chegar`() {
+    val now = 1_700_000_000_000L
+    assertTrue(WhatsAppAudioPreserver.includeInRecoveryScan(now - 1_000L, 120_000L, now))
+    assertTrue(WhatsAppAudioPreserver.includeInRecoveryScan(now - 10_000L, 120_000L, now))
+    assertTrue(WhatsAppAudioPreserver.includeInRecoveryScan(now - 13L * 24 * 60 * 60 * 1000, 80_000L, now))
+    assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(now - 1_000L, 0L, now))
+    assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(now - 20L * 24 * 60 * 60 * 1000, 80_000L, now))
+    assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(0L, 80_000L, now))
+  }
+
+  @Test
   fun `a mesma nota de voz continua a mesma se so a data de modificacao mudar`() {
     val path = "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/202610/AUD-20261014-WA0007.opus"
     val legacy = "$path|398298|1728000000000"

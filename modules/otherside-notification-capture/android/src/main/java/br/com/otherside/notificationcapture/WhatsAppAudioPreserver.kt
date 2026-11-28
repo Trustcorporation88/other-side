@@ -3,13 +3,17 @@ package br.com.otherside.notificationcapture
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -81,6 +85,9 @@ internal object WhatsAppAudioPreserver {
   @Volatile
   private var lastVideoNotifyAt = 0L
   private val scanQueued = AtomicBoolean(false)
+  private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+    Thread(runnable, "otherside-voice-scan").apply { isDaemon = true }
+  }
   private const val SCAN_BATCH = 40
   private const val SETTLE_MS = 15_000L
 
@@ -131,21 +138,19 @@ internal object WhatsAppAudioPreserver {
   /** Copia o que já está no disco dentro da janela recente, para não perder mídia acabada de chegar. */
   private fun scanExisting(context: Context, roots: List<File>) {
     val now = System.currentTimeMillis()
-    val cutoff = now - INITIAL_SCAN_WINDOW_MS
-    // Arquivo mexido agora pode estar no meio do download; o CLOSE_WRITE copia quando terminar.
-    val settledBefore = now - SETTLE_MS
     var sawVideo = false
     val missing = ArrayList<File>()
     roots.forEach { root ->
       runCatching {
         root.walkTopDown()
-          .filter { it.isFile && it.lastModified() in cutoff..settledBefore && it.length() > 0L }
+          .filter { it.isFile && includeInRecoveryScan(it.lastModified(), it.length(), now) }
           .forEach { file ->
             if (isVideo(file.name)) {
               sawVideo = true
             } else if (
               isMedia(file.name) &&
-              !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())
+              !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
+              !PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length())
             ) {
               missing.add(file)
             }
@@ -191,9 +196,101 @@ internal object WhatsAppAudioPreserver {
     OtherSideNotificationCaptureModule.getInstance()?.emitWhatsAppVideoReady()
   }
 
+  /**
+   * O aviso citou uma nota de voz que ainda não está no índice. Varre agora e de novo
+   * depois que um download em andamento teve tempo de fechar o arquivo. O inotify do
+   * Android 11+ perde eventos; ficar na aba Áudios não dispara outra varredura sozinho.
+   */
+  fun watchForIncomingVoice(context: Context) {
+    val appContext = context.applicationContext
+    start(appContext)
+    scheduler.schedule({ start(appContext) }, SETTLE_MS, TimeUnit.MILLISECONDS)
+  }
+
+  /**
+   * Copia o áudio do aviso enquanto o content URI ainda abre. Uma atualização seguinte
+   * do WhatsApp troca a linha e o anexo some; a cópia local permanece.
+   */
+  fun saveNotificationAudio(context: Context, audio: IncomingAudio): PreservedAudio? {
+    val uri = runCatching { Uri.parse(audio.uri) }.getOrNull() ?: return null
+    if (uri == Uri.EMPTY) return null
+    val displayName = queryDisplayName(context, uri)
+    val stream = try {
+      context.contentResolver.openInputStream(uri)
+    } catch (_: Exception) {
+      null
+    } ?: return null
+    return writeNotificationAudio(context, audio, displayName, stream)
+  }
+
+  internal fun writeNotificationAudio(
+    context: Context,
+    audio: IncomingAudio,
+    displayName: String?,
+    input: InputStream,
+  ): PreservedAudio? {
+    return try {
+      input.use { stream ->
+        val identity = NotificationAudio.identity(audio)
+        val destDir = File(context.filesDir, DEST_DIR).apply { mkdirs() }
+        val temp = File(destDir, "notice-${audio.messageId.take(24)}.part")
+        temp.outputStream().use { stream.copyTo(it) }
+        val size = temp.length()
+        if (size <= 0L) {
+          temp.delete()
+          return null
+        }
+        findSaved(context, identity, size)?.let { existing ->
+          temp.delete()
+          return existing
+        }
+        val fileName = NotificationAudio.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+        if (PreservedAudioStore.hasSameNameAndSize(context, fileName, size)) {
+          temp.delete()
+          return findByNameAndSize(context, fileName, size)
+        }
+        val sourceKey = "$identity|$size"
+        val id = hash(sourceKey)
+        val extension = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val dest = File(destDir, if (extension.isEmpty()) id else "$id.$extension")
+        if (!temp.renameTo(dest)) {
+          temp.copyTo(dest, overwrite = true)
+          temp.delete()
+        }
+        if (!dest.isFile || dest.length() != size) {
+          dest.delete()
+          return null
+        }
+        val media = PreservedAudio(
+          id = id,
+          sourceKey = sourceKey,
+          fileName = fileName,
+          localPath = dest.absolutePath,
+          sizeBytes = dest.length(),
+          sourcePackage = audio.packageName,
+          origin = PreservedAudio.ORIGIN_RECEIVED,
+          originalModifiedAt = audio.receivedAt,
+          preservedAt = System.currentTimeMillis(),
+          kind = PreservedAudio.KIND_AUDIO,
+        )
+        if (!PreservedAudioStore.save(context, media)) {
+          val kept = PreservedAudioStore.find(context, id)
+          if (kept == null) dest.delete()
+          return kept
+        }
+        OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(media)
+        media
+      }
+    } catch (error: Exception) {
+      Log.e(TAG, "Não foi possível copiar o áudio do aviso", error)
+      null
+    }
+  }
+
   private fun preserve(context: Context, file: File) {
     if (!isMedia(file.name) || !file.isFile || file.length() == 0L) return
     if (PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())) return
+    if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length())) return
     val media = copyToApp(context, file) ?: return
     if (PreservedAudioStore.save(context, media)) {
       OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(media)
@@ -238,6 +335,19 @@ internal object WhatsAppAudioPreserver {
       Log.e(TAG, "Não foi possível preservar a mídia", error)
       return null
     }
+  }
+
+  /**
+   * Entra na varredura de recuperação. Um arquivo tocado agora também entra: a cópia
+   * confere o tamanho e, se o download ainda crescer, a próxima varredura fica com a maior.
+   * Ignorar os últimos 15s fazia a nota sumir quando o inotify perdia o CLOSE_WRITE
+   * e o app continuava aberto na aba Áudios.
+   */
+  internal fun includeInRecoveryScan(lastModified: Long, length: Long, now: Long): Boolean {
+    if (length <= 0L || lastModified <= 0L) return false
+    val cutoff = now - INITIAL_SCAN_WINDOW_MS
+    val horizon = now + 24L * 60 * 60 * 1000
+    return lastModified in cutoff..horizon
   }
 
   internal fun isAudio(name: String): Boolean =
@@ -351,6 +461,24 @@ internal object WhatsAppAudioPreserver {
    * o backup enviar a mesma nota de voz várias vezes. Chaves antigas, com o horário no
    * final, ainda contam como o mesmo arquivo.
    */
+  private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return try {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (!cursor.moveToFirst()) return null
+        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (index < 0) null else cursor.getString(index)
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun findSaved(context: Context, identity: String, size: Long): PreservedAudio? =
+    PreservedAudioStore.getAll(context).firstOrNull { sameSourceFile(it.sourceKey, identity, size) }
+
+  private fun findByNameAndSize(context: Context, fileName: String, size: Long): PreservedAudio? =
+    PreservedAudioStore.getAll(context).firstOrNull { it.fileName == fileName && it.sizeBytes == size }
+
   private fun sourceKey(file: File): String = "${file.absolutePath}|${file.length()}"
 
   internal fun sameSourceFile(storedKey: String, path: String, size: Long): Boolean {

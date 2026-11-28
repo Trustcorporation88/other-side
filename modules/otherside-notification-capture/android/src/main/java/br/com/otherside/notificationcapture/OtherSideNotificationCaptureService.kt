@@ -60,25 +60,33 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
       )
       if (notices.isEmpty()) return
 
+      var missedVoice = false
       val incoming = notices.map { notice ->
+        val id = NotificationContent.idFor(sbn.packageName, sbn.key, notice)
+        val mentionsAudio = AudioAttachmentDiagnostics.mentionsAudio(notice.message)
+        val audio = NotificationAudio.incoming(sbn.packageName, id, notice)
+        val copied = audio?.let { WhatsAppAudioPreserver.saveNotificationAudio(this, it) } != null
+        if (mentionsAudio && !copied) missedVoice = true
         IncomingCapture(
           notification = CapturedNotification(
-            id = NotificationContent.idFor(sbn.packageName, sbn.key, notice),
+            id = id,
             conversation = notice.conversation,
             sender = notice.sender,
             message = notice.message,
             receivedAt = notice.receivedAt,
             packageName = sbn.packageName,
             isDemo = false,
-            audioStatus = if (notice.singleFallback || AudioAttachmentDiagnostics.mentionsAudio(notice.message)) {
-              AudioAttachmentDiagnostics.inspect(this, extras, notice.message)
-            } else {
-              AudioAttachmentDiagnostics.NOT_APPLICABLE
+            audioStatus = when {
+              copied -> AudioAttachmentDiagnostics.SAVED
+              notice.singleFallback || mentionsAudio ->
+                AudioAttachmentDiagnostics.inspect(this, extras, notice.message)
+              else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
             },
           ),
           matchDeletionByTime = notice.matchDeletionByTime,
         )
       }
+      if (missedVoice) WhatsAppAudioPreserver.watchForIncomingVoice(applicationContext)
       val saved = OtherSideNotificationStore.saveIncoming(applicationContext, incoming)
       val module = OtherSideNotificationCaptureModule.getInstance() ?: return
       saved.forEach(module::emitNotification)

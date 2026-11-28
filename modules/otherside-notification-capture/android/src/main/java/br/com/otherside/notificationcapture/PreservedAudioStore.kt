@@ -92,6 +92,26 @@ internal object PreservedAudioStore {
     path.isNotEmpty() && size > 0L && fileKeys.contains("$path|$size")
   }
 
+  /** Mesmo nome e mesmo tamanho: a cópia do aviso e o arquivo na pasta do WhatsApp. */
+  fun hasSameNameAndSize(context: Context, fileName: String, size: Long): Boolean = synchronized(lock) {
+    if (fileName.isEmpty() || size <= 0L) return false
+    val current = loaded(context)
+    for (index in 0 until current.length()) {
+      val record = current.optJSONObject(index) ?: continue
+      if (record.optString("fileName") == fileName && record.optLong("sizeBytes") == size) return true
+    }
+    false
+  }
+
+  internal fun resetForTests(context: Context) {
+    synchronized(lock) {
+      records = null
+      fileKeys.clear()
+      sourceKeys.clear()
+      preferences(context).edit().clear().commit()
+    }
+  }
+
   fun save(context: Context, audio: PreservedAudio): Boolean =
     saveAll(context, listOf(audio)).isNotEmpty()
 
