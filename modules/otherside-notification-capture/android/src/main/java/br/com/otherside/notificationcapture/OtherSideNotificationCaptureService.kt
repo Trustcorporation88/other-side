@@ -61,6 +61,7 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
       if (notices.isEmpty()) return
 
       var missedVoice = false
+      val missedVideos = ArrayList<NoticeVideoMatch.Notice>()
       val incoming = ArrayList<IncomingCapture>(notices.size)
       for (raw in notices) {
         val history = NotificationContent.videoUriFromHistory(extras, raw)
@@ -109,9 +110,15 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
             matchDeletionByTime = kept.matchDeletionByTime,
           ),
         )
+        if (declaredVideo && !savedVideo) {
+          missedVideos.add(NoticeVideoMatch.Notice(sbn.packageName, kept.receivedAt, id))
+        }
       }
       if (incoming.isEmpty()) return
       if (missedVoice) WhatsAppAudioPreserver.watchForIncomingVoice(applicationContext)
+      if (missedVideos.isNotEmpty()) {
+        WhatsAppAudioPreserver.watchForNoticeVideos(applicationContext, missedVideos)
+      }
       val saved = OtherSideNotificationStore.saveIncoming(applicationContext, incoming)
       val module = OtherSideNotificationCaptureModule.getInstance() ?: return
       saved.forEach(module::emitNotification)

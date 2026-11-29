@@ -82,7 +82,7 @@ internal object OtherSideNotificationStore {
     if (incoming.isEmpty()) return emptyList()
     val original = readJson(context)
     val incorporated = CapturedMessageLog.incorporate(deduplicate(original), incoming)
-    val next = NotificationAccountCap.cap(deduplicate(incorporated.records))
+    val next = NotificationAccountCap.cap(newestFirst(deduplicate(incorporated.records)))
     if (next.toString() != original.toString()) writeJson(context, next)
     val keptIds = HashSet<String>()
     for (index in 0 until next.length()) {
@@ -93,13 +93,23 @@ internal object OtherSideNotificationStore {
 
   fun getAll(context: Context): List<CapturedNotification> = synchronized(lock) {
     val original = readJson(context)
-    val records = deduplicate(original)
+    val records = newestFirst(deduplicate(original))
     if (records.length() != original.length()) writeJson(context, records)
     buildList {
       for (index in 0 until records.length()) {
         records.optJSONObject(index)?.let { add(CapturedNotification.fromJson(it)) }
       }
     }
+  }
+
+  /** Mais novo primeiro, pelo horário do aviso. A ordem em que entrou na lista não conta. */
+  internal fun newestFirst(records: JSONArray): JSONArray {
+    val items = ArrayList<JSONObject>(records.length())
+    for (index in 0 until records.length()) {
+      records.optJSONObject(index)?.let(items::add)
+    }
+    items.sortWith(compareByDescending { it.optLong("receivedAt") })
+    return JSONArray().apply { items.forEach(::put) }
   }
 
   fun delete(context: Context, id: String) = synchronized(lock) {
