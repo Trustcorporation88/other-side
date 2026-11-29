@@ -21,8 +21,14 @@ class NotificationVideoTest {
     assertFalse(NotificationVideo.shouldCopy(textOnly))
     assertNull(NotificationVideo.incoming("com.whatsapp.w4b", "id", textOnly))
     assertTrue(NotificationVideo.isVideoNotice("📷 Enviou 4 vídeos"))
+    assertTrue(NotificationVideo.isVideoNotice("Enviou um vídeo"))
+    assertTrue(NotificationVideo.isVideoNotice("Vídeo • 0:12"))
+    assertTrue(NotificationVideo.isVideoNotice("Vídeo (1:02:03)"))
+    assertTrue(NotificationVideo.isVideoNotice("📷 Vídeo"))
     assertFalse(NotificationVideo.isVideoNotice("bom dia, manda o vídeo amanhã"))
+    assertFalse(NotificationVideo.isVideoNotice("vídeo omitido"))
     assertFalse(NotificationVideo.isVideoNotice("📷 Foto"))
+    assertFalse(NotificationVideo.isVideoNotice("📷 Enviou 4 fotos"))
   }
 
   @Test
@@ -72,6 +78,12 @@ class NotificationVideoTest {
     assertTrue(NotificationVideo.isVideoAttachment("content://com.whatsapp/item/9", "video/mp4"))
     assertFalse(NotificationVideo.isVideoAttachment("", "video/mp4"))
     assertFalse(NotificationVideo.isVideoAttachment("content://com.whatsapp/item/9", "image/jpeg"))
+    val uriOnly = clip(uri = "content://com.whatsapp/item/9", mime = "image/jpeg").copy(message = "", uriOnly = true)
+    assertNull(NotificationVideo.keepAfterRead(uriOnly, savedVideo = false))
+    assertEquals("Vídeo", NotificationVideo.keepAfterRead(uriOnly, savedVideo = true)?.message)
+    assertTrue(NotificationVideo.videoBytes(byteArrayOf(0, 0, 0, 0x18) + "ftypisom".toByteArray()))
+    assertTrue(NotificationVideo.imageBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
+    assertFalse(NotificationVideo.imageBytes(byteArrayOf(0, 0, 0, 0x18) + "ftypisom".toByteArray()))
   }
 
   private fun clip(uri: String, mime: String) = ParsedNotice(

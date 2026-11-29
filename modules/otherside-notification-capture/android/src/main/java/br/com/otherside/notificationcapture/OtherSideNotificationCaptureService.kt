@@ -61,37 +61,56 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
       if (notices.isEmpty()) return
 
       var missedVoice = false
-      val incoming = notices.map { notice ->
-        val id = NotificationContent.idFor(sbn.packageName, sbn.key, notice)
+      val incoming = ArrayList<IncomingCapture>(notices.size)
+      for (raw in notices) {
+        val history = NotificationContent.videoUriFromHistory(extras, raw)
+        val notice = if (history == null) {
+          raw
+        } else {
+          raw.copy(dataUri = history.first, mimeType = history.second.ifBlank { raw.mimeType })
+        }
         val mentionsAudio = AudioAttachmentDiagnostics.mentionsAudio(notice.message)
-        val audio = NotificationAudio.incoming(sbn.packageName, id, notice)
+        val draftId = NotificationContent.idFor(sbn.packageName, sbn.key, notice)
+        val audio = NotificationAudio.incoming(sbn.packageName, draftId, notice)
         // Áudio ganha do vídeo se os dois couberem na mesma linha. Vídeo no disco não entra aqui.
-        val video = if (audio == null) NotificationVideo.incoming(sbn.packageName, id, notice) else null
-        val copied = (audio ?: video)?.let { WhatsAppAudioPreserver.saveNotificationAudio(this, it) } != null
-        if (mentionsAudio && !copied) missedVoice = true
-        IncomingCapture(
-          notification = CapturedNotification(
-            id = id,
-            conversation = notice.conversation,
-            sender = notice.sender,
-            message = notice.message,
-            receivedAt = notice.receivedAt,
-            packageName = sbn.packageName,
-            isDemo = false,
-            audioStatus = when {
-              copied -> AudioAttachmentDiagnostics.SAVED
-              video != null -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
-              notice.singleFallback || mentionsAudio ->
-                AudioAttachmentDiagnostics.inspect(this, extras, notice.message)
-              NotificationVideo.isVideoNotice(notice.message) ->
-                AudioAttachmentDiagnostics.NOT_PROVIDED
-              else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
-            },
-            attachmentKind = if (video != null) PreservedAudio.KIND_VIDEO else "",
+        val videoSave = if (audio == null && (notice.dataUri.isNotBlank() || notice.extraVideoUris.isNotEmpty())) {
+          WhatsAppAudioPreserver.saveNotificationVideos(this, sbn.packageName, draftId, notice)
+        } else {
+          null
+        }
+        val copiedAudio = audio?.let { WhatsAppAudioPreserver.saveNotificationAudio(this, it) } != null
+        if (mentionsAudio && !copiedAudio) missedVoice = true
+        val savedVideo = videoSave is VideoSave.Saved
+        val kept = NotificationVideo.keepAfterRead(notice, savedVideo) ?: continue
+        val id = if (kept.message == notice.message) draftId else NotificationContent.idFor(sbn.packageName, sbn.key, kept)
+        val declaredVideo = savedVideo || NotificationVideo.isVideoNotice(kept.message) ||
+          kept.mimeType.substringBefore(';').trim().lowercase().startsWith("video/")
+        incoming.add(
+          IncomingCapture(
+            notification = CapturedNotification(
+              id = id,
+              conversation = kept.conversation,
+              sender = kept.sender,
+              message = kept.message,
+              receivedAt = kept.receivedAt,
+              packageName = sbn.packageName,
+              isDemo = false,
+              audioStatus = when {
+                copiedAudio || savedVideo -> AudioAttachmentDiagnostics.SAVED
+                videoSave is VideoSave.Unreadable && declaredVideo -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
+                declaredVideo && videoSave != null -> AudioAttachmentDiagnostics.NOT_PROVIDED
+                notice.singleFallback || mentionsAudio ->
+                  AudioAttachmentDiagnostics.inspect(this, extras, kept.message)
+                declaredVideo -> AudioAttachmentDiagnostics.NOT_PROVIDED
+                else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
+              },
+              attachmentKind = if (declaredVideo) PreservedAudio.KIND_VIDEO else "",
+            ),
+            matchDeletionByTime = kept.matchDeletionByTime,
           ),
-          matchDeletionByTime = notice.matchDeletionByTime,
         )
       }
+      if (incoming.isEmpty()) return
       if (missedVoice) WhatsAppAudioPreserver.watchForIncomingVoice(applicationContext)
       val saved = OtherSideNotificationStore.saveIncoming(applicationContext, incoming)
       val module = OtherSideNotificationCaptureModule.getInstance() ?: return

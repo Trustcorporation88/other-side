@@ -9,12 +9,27 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal sealed class VideoSave {
+  data class Saved(val media: PreservedAudio) : VideoSave()
+  object NoBytes : VideoSave()
+  object Unreadable : VideoSave()
+  object NotVideo : VideoSave()
+  object None : VideoSave()
+}
+
+internal data class MediaWrite(
+  val media: PreservedAudio? = null,
+  val empty: Boolean = false,
+  val notVideo: Boolean = false,
+)
 
 /**
  * Preserva notas de voz, fotos e documentos do WhatsApp copiando o arquivo para o armazenamento
@@ -213,15 +228,60 @@ internal object WhatsAppAudioPreserver {
    * seguinte do WhatsApp troca a linha e o anexo some; a cópia local permanece.
    */
   fun saveNotificationAudio(context: Context, audio: IncomingAudio): PreservedAudio? {
-    val uri = runCatching { Uri.parse(audio.uri) }.getOrNull() ?: return null
-    if (uri == Uri.EMPTY) return null
-    val displayName = queryDisplayName(context, uri)
-    val stream = try {
-      context.contentResolver.openInputStream(uri)
-    } catch (_: Exception) {
-      null
-    } ?: return null
-    return writeNotificationAudio(context, audio, displayName, stream)
+    val opened = openNotification(context, audio.uri) ?: return null
+    return writeNotificationAudio(context, audio, opened.displayName, opened.stream)
+  }
+
+  /**
+   * Abre cada URI do aviso. Tipo de imagem ou URI sem extensão não descarta o arquivo:
+   * JPEG fica de fora, e bytes de vídeo (ftyp ou WebM) são gravados.
+   */
+  fun saveNotificationVideos(
+    context: Context,
+    packageName: String,
+    messageId: String,
+    notice: ParsedNotice,
+  ): VideoSave {
+    val uris = buildList {
+      if (notice.dataUri.isNotBlank()) add(notice.dataUri to notice.mimeType)
+      addAll(notice.extraVideoUris)
+    }.distinctBy { it.first }
+    if (uris.isEmpty()) return VideoSave.None
+    var saved: PreservedAudio? = null
+    var declaredUnreadable = false
+    var unreadable = false
+    var noBytes = false
+    var notVideo = false
+    for ((uri, mime) in uris) {
+      val normalized = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
+      val declared = normalized.startsWith("video/") || isVideo(leafOf(uri))
+      val incoming = IncomingAudio(
+        uri = uri,
+        mimeType = mime,
+        packageName = packageName,
+        receivedAt = notice.receivedAt,
+        messageId = messageId,
+        kind = PreservedAudio.KIND_VIDEO,
+      )
+      val opened = openNotification(context, uri)
+      if (opened == null) {
+        if (declared) declaredUnreadable = true else unreadable = true
+        continue
+      }
+      val written = writeNotificationMedia(context, incoming, opened.displayName, opened.stream)
+      when {
+        written.media != null -> saved = written.media
+        written.notVideo -> notVideo = true
+        written.empty -> noBytes = true
+        else -> if (declared) declaredUnreadable = true else unreadable = true
+      }
+    }
+    if (saved != null) return VideoSave.Saved(saved)
+    if (declaredUnreadable) return VideoSave.Unreadable
+    if (noBytes) return VideoSave.NoBytes
+    if (notVideo) return VideoSave.NotVideo
+    if (unreadable) return VideoSave.Unreadable
+    return VideoSave.None
   }
 
   internal fun writeNotificationAudio(
@@ -229,22 +289,40 @@ internal object WhatsAppAudioPreserver {
     audio: IncomingAudio,
     displayName: String?,
     input: InputStream,
-  ): PreservedAudio? {
+  ): PreservedAudio? = writeNotificationMedia(context, audio, displayName, input).media
+
+  internal fun writeNotificationMedia(
+    context: Context,
+    audio: IncomingAudio,
+    displayName: String?,
+    input: InputStream,
+  ): MediaWrite {
     return try {
       input.use { stream ->
         val video = audio.kind == PreservedAudio.KIND_VIDEO
+        val head = readPrefix(stream, 16)
+        if (video) {
+          val mime = audio.mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
+          val declared = mime.startsWith("video/") || isVideo(displayName.orEmpty()) || isVideo(leafOf(audio.uri))
+          if (head.size < 8) return MediaWrite(empty = true)
+          if (NotificationVideo.imageBytes(head)) return MediaWrite(notVideo = true)
+          if (!declared && !NotificationVideo.videoBytes(head)) return MediaWrite(notVideo = true)
+        }
         val identity = if (video) NotificationVideo.identity(audio) else NotificationAudio.identity(audio)
         val destDir = File(context.filesDir, DEST_DIR).apply { mkdirs() }
         val temp = File(destDir, "notice-${audio.messageId.take(24)}.part")
-        temp.outputStream().use { stream.copyTo(it) }
+        temp.outputStream().use { output ->
+          if (head.isNotEmpty()) output.write(head)
+          stream.copyTo(output)
+        }
         val size = temp.length()
         if (size <= 0L) {
           temp.delete()
-          return null
+          return MediaWrite(empty = true)
         }
         findSaved(context, identity, size)?.let { existing ->
           temp.delete()
-          return existing
+          return MediaWrite(media = existing)
         }
         val fileName = if (video) {
           NotificationVideo.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
@@ -253,7 +331,7 @@ internal object WhatsAppAudioPreserver {
         }
         if (PreservedAudioStore.hasSameNameAndSize(context, fileName, size)) {
           temp.delete()
-          return findByNameAndSize(context, fileName, size)
+          return MediaWrite(media = findByNameAndSize(context, fileName, size))
         }
         val sourceKey = "$identity|$size"
         val id = hash(sourceKey)
@@ -265,7 +343,7 @@ internal object WhatsAppAudioPreserver {
         }
         if (!dest.isFile || dest.length() != size) {
           dest.delete()
-          return null
+          return MediaWrite(empty = true)
         }
         val media = PreservedAudio(
           id = id,
@@ -282,14 +360,88 @@ internal object WhatsAppAudioPreserver {
         if (!PreservedAudioStore.save(context, media)) {
           val kept = PreservedAudioStore.find(context, id)
           if (kept == null) dest.delete()
-          return kept
+          return MediaWrite(media = kept)
         }
         OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(media)
-        media
+        MediaWrite(media = media)
       }
     } catch (error: Exception) {
       Log.e(TAG, "Não foi possível copiar a mídia do aviso", error)
+      MediaWrite()
+    }
+  }
+
+  private fun readPrefix(stream: InputStream, size: Int): ByteArray {
+    val buffer = ByteArray(size)
+    var offset = 0
+    while (offset < size) {
+      val read = stream.read(buffer, offset, size - offset)
+      if (read < 0) break
+      offset += read
+    }
+    return if (offset == buffer.size) buffer else buffer.copyOf(offset)
+  }
+
+  private fun leafOf(uri: String): String =
+    uri.substringBefore('?').substringAfterLast('/').substringAfterLast(':')
+
+  private data class Opened(val stream: InputStream, val displayName: String?)
+
+  /**
+   * openInputStream falha em alguns provedores de vídeo. O descritor aberto aqui continua
+   * legível mesmo se o WhatsApp revogar o URI numa atualização seguinte do aviso.
+   */
+  private fun openNotification(context: Context, rawUri: String): Opened? {
+    val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return null
+    if (uri == Uri.EMPTY) return null
+    val displayName = queryDisplayName(context, uri)
+    try {
+      context.contentResolver.openInputStream(uri)?.let { return Opened(it, displayName) }
+    } catch (_: Exception) {
+      // tenta o descritor de arquivo abaixo
+    }
+    val client = try {
+      context.contentResolver.acquireUnstableContentProviderClient(uri)
+    } catch (_: Exception) {
       null
+    } ?: return null
+    return try {
+      val descriptor = client.openFile(uri, "r")
+      if (descriptor == null) {
+        client.close()
+        null
+      } else {
+        Opened(DescriptorStream(descriptor, client), displayName)
+      }
+    } catch (_: Exception) {
+      try {
+        client.close()
+      } catch (_: Exception) {
+        // o cliente já fechou
+      }
+      null
+    }
+  }
+
+  private class DescriptorStream(
+    private val descriptor: android.os.ParcelFileDescriptor,
+    private val client: android.content.ContentProviderClient,
+  ) : FileInputStream(descriptor.fileDescriptor) {
+    override fun close() {
+      try {
+        super.close()
+      } finally {
+        try {
+          descriptor.close()
+        } catch (_: Exception) {
+          // já fechado
+        }
+        try {
+          client.close()
+        } catch (_: Exception) {
+          // já fechado
+        }
+      }
     }
   }
 

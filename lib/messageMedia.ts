@@ -68,7 +68,7 @@ const AUDIO_EMOJI = /\u{1F3A4}|\u{1F3B5}|\u{1F3A7}/u;
 const DOCUMENT_EMOJI = /\u{1F4C4}|\u{1F4CE}|\u{1F4D1}/u;
 const VIDEO_EMOJI = /\u{1F3A5}|\u{1F4F9}|\u{1F3AC}/u;
 const VIEW_ONCE = /visualiza[çc][aã]o [úu]nica|view once/i;
-const VIDEO_LINE = /^(?:enviou\s+)?(?:(?:um|uma|\d+)\s+)?v[ií]deos?(?:\s*\(\d{1,2}:\d{2}\))?$/i;
+const VIDEO_LINE = /^(?:enviou\s+)?(?:(?:um|uma|\d+)\s+)?v[ií]deos?(?:\s*\(?\d{1,2}:\d{2}(?::\d{2})?\)?)?$/i;
 
 const IMAGE_WORDS = /^(?:foto|imagem|photo|image|gif)$/i;
 const AUDIO_WORDS = /^(?:mensagem de voz|nota de voz|[áa]udio|voice message|voice note)(?:\s*\(\d{1,2}:\d{2}\))?$/i;
@@ -90,7 +90,11 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
   if (DOCUMENT_EMOJI.test(body)) return 'document';
   if (AUDIO_EMOJI.test(body)) return 'audio';
   // "📷 Enviou 4 vídeos" usa o emoji de foto. O texto é que diz que é vídeo.
-  const plain = body.replace(/\p{Extended_Pictographic}/gu, ' ').replace(/\s+/g, ' ').trim();
+  const plain = body
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/[^\p{L}\p{N}:()\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (VIDEO_EMOJI.test(body) || VIDEO_LINE.test(plain)) return 'video';
   if (IMAGE_EMOJI.test(body)) return 'image';
   if (DOCUMENT_WORDS.test(body)) return 'document';
@@ -101,7 +105,10 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
 
 /** Tipo para ligar e abrir: o texto do aviso, ou o anexo de vídeo que ele carregou. */
 export function messageMediaKind(message: string, attachmentKind?: string): LinkableKind | null {
-  return mediaKindOfMessage(message) ?? (attachmentKind === 'video' ? 'video' : null);
+  const fromText = mediaKindOfMessage(message);
+  // O arquivo copiado manda quando o aviso usou o emoji de foto num vídeo de verdade.
+  if (attachmentKind === 'video' && fromText !== 'audio' && fromText !== 'document') return 'video';
+  return fromText;
 }
 
 /** Nome do documento mostrado no aviso ("📄 Contrato.pdf"), se houver. */

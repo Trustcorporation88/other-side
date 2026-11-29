@@ -11,7 +11,7 @@ import java.util.Locale
 internal object NotificationVideo {
   private val VIDEO_EMOJI = Regex("[\uD83C\uDFA5\uD83D\uDCF9\uD83C\uDFAC]")
   private val VIDEO_LINE = Regex(
-    "^(?:enviou\\s+)?(?:(?:um|uma|\\d+)\\s+)?v[ií]deos?(?:\\s*\\(\\d{1,2}:\\d{2}\\))?$",
+    "^(?:enviou\\s+)?(?:(?:um|uma|\\d+)\\s+)?v[ií]deos?(?:\\s*\\(?\\d{1,2}:\\d{2}(?::\\d{2})?\\)?)?$",
     RegexOption.IGNORE_CASE,
   )
 
@@ -23,7 +23,10 @@ internal object NotificationVideo {
     return looksLikeVideo(body)
   }
 
-  /** Dá para copiar esta linha agora. Mime de imagem (miniatura) não vira vídeo. */
+  /**
+   * Mime já diz que é vídeo, ou o nome do arquivo é de vídeo. Miniatura com tipo de imagem
+   * fica de fora daqui: o leitor abre o URI e só grava se os bytes forem de vídeo.
+   */
   fun shouldCopy(notice: ParsedNotice): Boolean {
     if (notice.dataUri.isBlank()) return false
     val mime = notice.mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
@@ -80,11 +83,48 @@ internal object NotificationVideo {
     return digest.take(6).joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
   }
 
+  /** Linha sem texto e sem arquivo de vídeo não vira um cartão "Vídeo". */
+  fun keepAfterRead(notice: ParsedNotice, savedVideo: Boolean): ParsedNotice? {
+    if (notice.uriOnly && notice.message.isBlank() && !savedVideo) return null
+    if (notice.message.isNotBlank()) return notice
+    return notice.copy(message = "Vídeo")
+  }
+
+  fun imageBytes(header: ByteArray): Boolean {
+    if (header.size >= 3 && header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()) {
+      return true
+    }
+    if (header.size >= 8 && header[0] == 0x89.toByte() && header[1] == 0x50.toByte() && header[2] == 0x4E.toByte()) {
+      return true
+    }
+    if (header.size >= 6 && header[0] == 'G'.code.toByte() && header[1] == 'I'.code.toByte() && header[2] == 'F'.code.toByte()) {
+      return true
+    }
+    if (header.size >= 12 &&
+      header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() && header[2] == 'F'.code.toByte() &&
+      header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() && header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+    ) {
+      return true
+    }
+    return false
+  }
+
+  fun videoBytes(header: ByteArray): Boolean {
+    if (header.size >= 12) {
+      val brand = header.copyOfRange(4, 8).toString(Charsets.US_ASCII)
+      if (brand == "ftyp") return true
+    }
+    return header.size >= 4 &&
+      header[0] == 0x1A.toByte() && header[1] == 0x45.toByte() &&
+      header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte()
+  }
+
   private fun looksLikeVideo(body: String): Boolean {
     if (body.isEmpty()) return false
     if (VIDEO_EMOJI.containsMatchIn(body)) return true
     val plain = body
-      .replace(Regex("[^\\p{L}\\p{N}()\\s]"), " ")
+      .replace("\uFFFC", "")
+      .replace(Regex("[^\\p{L}\\p{N}():\\s]"), " ")
       .replace(Regex("\\s+"), " ")
       .trim()
     return plain.isNotEmpty() && VIDEO_LINE.matches(plain)

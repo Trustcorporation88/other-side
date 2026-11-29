@@ -57,9 +57,9 @@ const MEDIA_ACTIONS: Record<LinkableKind, { glyph: string; label: string }> = {
 };
 
 function videoStatusLabel(status: string): string {
-  if (status === 'not_accessible') return 'O aviso aponta um vídeo, mas o Android bloqueou o acesso.';
+  if (status === 'not_accessible') return 'O aviso tem um vídeo, mas não foi possível ler o arquivo.';
   if (status === 'accessible') return 'O vídeo veio no aviso, mas não foi possível copiá-lo.';
-  return 'O WhatsApp não incluiu o vídeo no aviso.';
+  return 'O WhatsApp não incluiu o arquivo de vídeo no aviso.';
 }
 
 export default function MessagesScreen() {
