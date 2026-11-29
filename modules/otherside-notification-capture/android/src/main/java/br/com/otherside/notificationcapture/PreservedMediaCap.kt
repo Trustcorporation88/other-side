@@ -12,6 +12,8 @@ internal object PreservedMediaCap {
     PreservedAudio.KIND_AUDIO to 3000,
     PreservedAudio.KIND_IMAGE to 2000,
     PreservedAudio.KIND_DOCUMENT to 500,
+    // Vídeo copiado do aviso. Não divide o teto com áudio nem foto.
+    PreservedAudio.KIND_VIDEO to 200,
   )
   private const val OTHER_LIMIT = 200
 

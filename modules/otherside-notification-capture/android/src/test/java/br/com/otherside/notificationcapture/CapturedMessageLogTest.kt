@@ -174,6 +174,32 @@ class CapturedMessageLogTest {
   }
 
   @Test
+  fun `atualizacao sem video nao apaga a copia nem o tipo ja salvos`() {
+    val stored = CapturedMessageLog.incorporate(
+      JSONArray(),
+      listOf(
+        notice(
+          "album",
+          "📷 Enviou 4 vídeos",
+          1_000,
+          audioStatus = "saved",
+          attachmentKind = "video",
+        ),
+      ),
+    )
+    val next = CapturedMessageLog.incorporate(
+      stored.records,
+      listOf(notice("album", "📷 Enviou 4 vídeos", 1_000, audioStatus = "not_provided")),
+    )
+
+    assertEquals(1, next.records.length())
+    val row = next.records.getJSONObject(0)
+    assertEquals("📷 Enviou 4 vídeos", row.getString("message"))
+    assertEquals("saved", row.getString("audioStatus"))
+    assertEquals("video", row.getString("attachmentKind"))
+  }
+
+  @Test
   fun `se o texto chegar depois do aviso, o aviso nao fica no lugar`() {
     val stored = CapturedMessageLog.incorporate(JSONArray(), listOf(notice("aviso", "Mensagem apagada", 1_000)))
     val next = CapturedMessageLog.incorporate(
@@ -193,6 +219,7 @@ class CapturedMessageLogTest {
     time: Long,
     matchDeletionByTime: Boolean = true,
     audioStatus: String = "not_applicable",
+    attachmentKind: String = "",
   ): IncomingCapture = IncomingCapture(
     notification = CapturedNotification(
       id = id,
@@ -203,6 +230,7 @@ class CapturedMessageLogTest {
       packageName = "com.whatsapp.w4b",
       isDemo = false,
       audioStatus = audioStatus,
+      attachmentKind = attachmentKind,
     ),
     matchDeletionByTime = matchDeletionByTime,
   )

@@ -1,17 +1,18 @@
 /**
  * Liga cada mensagem do WhatsApp (aviso capturado) ao arquivo de mídia copiado no aparelho.
  *
- * O aviso não traz o arquivo: só o texto ("📷 Foto", "🎤 Mensagem de voz (0:12)",
- * "📄 Contrato.pdf"), a conversa, o remetente e o horário. O arquivo (IMG-/PTT-/AUD-/DOC-
- * AAAAMMDD-WAxxxx) só traz a data e o horário em que o WhatsApp o gravou. Por isso:
+ * O aviso às vezes traz o arquivo (nota de voz, vídeo). Quando traz, a cópia local liga
+ * pelo horário. Quando só chega o texto ("📷 Enviou 4 vídeos"), não inventamos o arquivo.
+ * Foto, áudio e documento continuam pelo texto ("📷 Foto", "🎤 Mensagem de voz (0:12)",
+ * "📄 Contrato.pdf") e pelo horário em que o WhatsApp gravou o arquivo. Por isso:
  * - documento: o nome do arquivo aparece no aviso e vira ligação exata;
- * - foto e áudio: o arquivo do mesmo tipo e da mesma conta (WhatsApp ou Business) gravado
+ * - foto, áudio e vídeo: o arquivo do mesmo tipo e da mesma conta (WhatsApp ou Business) gravado
  *   mais perto do aviso, dentro de uma janela, um arquivo por mensagem e na mesma ordem.
  *
  * Sem dependências do Expo para rodar nos testes do Node.
  */
 
-export type LinkableKind = 'image' | 'audio' | 'document';
+export type LinkableKind = 'image' | 'audio' | 'document' | 'video';
 
 export type LinkMessage = {
   id: string;
@@ -20,6 +21,8 @@ export type LinkMessage = {
   message: string;
   receivedAt: number;
   packageName: string;
+  /** "video" quando o aviso trouxe o arquivo, mesmo com uma legenda qualquer. */
+  attachmentKind?: string;
 };
 
 export type LinkMedia = {
@@ -63,7 +66,9 @@ export const BURST_MS = 3 * MINUTE;
 const IMAGE_EMOJI = /\u{1F4F7}|\u{1F5BC}/u;
 const AUDIO_EMOJI = /\u{1F3A4}|\u{1F3B5}|\u{1F3A7}/u;
 const DOCUMENT_EMOJI = /\u{1F4C4}|\u{1F4CE}|\u{1F4D1}/u;
+const VIDEO_EMOJI = /\u{1F3A5}|\u{1F4F9}|\u{1F3AC}/u;
 const VIEW_ONCE = /visualiza[çc][aã]o [úu]nica|view once/i;
+const VIDEO_LINE = /^(?:enviou\s+)?(?:(?:um|uma|\d+)\s+)?v[ií]deos?(?:\s*\(\d{1,2}:\d{2}\))?$/i;
 
 const IMAGE_WORDS = /^(?:foto|imagem|photo|image|gif)$/i;
 const AUDIO_WORDS = /^(?:mensagem de voz|nota de voz|[áa]udio|voice message|voice note)(?:\s*\(\d{1,2}:\d{2}\))?$/i;
@@ -84,11 +89,19 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
   if (!body || VIEW_ONCE.test(body)) return null;
   if (DOCUMENT_EMOJI.test(body)) return 'document';
   if (AUDIO_EMOJI.test(body)) return 'audio';
+  // "📷 Enviou 4 vídeos" usa o emoji de foto. O texto é que diz que é vídeo.
+  const plain = body.replace(/\p{Extended_Pictographic}/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (VIDEO_EMOJI.test(body) || VIDEO_LINE.test(plain)) return 'video';
   if (IMAGE_EMOJI.test(body)) return 'image';
   if (DOCUMENT_WORDS.test(body)) return 'document';
   if (AUDIO_WORDS.test(body)) return 'audio';
   if (IMAGE_WORDS.test(body)) return 'image';
   return null;
+}
+
+/** Tipo para ligar e abrir: o texto do aviso, ou o anexo de vídeo que ele carregou. */
+export function messageMediaKind(message: string, attachmentKind?: string): LinkableKind | null {
+  return mediaKindOfMessage(message) ?? (attachmentKind === 'video' ? 'video' : null);
 }
 
 /** Nome do documento mostrado no aviso ("📄 Contrato.pdf"), se houver. */
@@ -174,7 +187,7 @@ export function linkMessagesToMedia(
 
   const pairs: Pair[] = [];
   for (const message of messages) {
-    const kind = mediaKindOfMessage(message.message);
+    const kind = messageMediaKind(message.message, message.attachmentKind);
     if (!kind) continue;
     const docName = kind === 'document' ? documentNameFromMessage(message.message) : null;
     const candidates = byKind.get(kind) ?? [];
@@ -373,6 +386,23 @@ export function mergeLinks(
   }
 
   return { mediaByMessage, senderByMedia, mediaById, stored: next };
+}
+
+/** Vídeos copiados do mesmo aviso, na ordem em que chegaram. Um por arquivo, sem inventar. */
+export function videosForMessage(
+  messageId: string,
+  senderByMedia: ReadonlyMap<string, MediaSender>,
+  mediaById: ReadonlyMap<string, Pick<LinkMedia, 'kind' | 'moment'>>,
+): string[] {
+  const found: { id: string; moment: number }[] = [];
+  for (const [id, sender] of senderByMedia) {
+    if (sender.messageId !== messageId) continue;
+    const item = mediaById.get(id);
+    if (item?.kind !== 'video') continue;
+    found.push({ id, moment: item.moment });
+  }
+  found.sort((a, b) => a.moment - b.moment || a.id.localeCompare(b.id));
+  return found.map((item) => item.id);
 }
 
 function sourceIdentity(item: Pick<LinkMedia, 'kind' | 'fileName' | 'sourcePackage'>): string {

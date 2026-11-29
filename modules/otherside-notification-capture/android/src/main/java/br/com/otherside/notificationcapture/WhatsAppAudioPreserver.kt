@@ -42,7 +42,8 @@ internal object WhatsAppAudioPreserver {
   private val DOCUMENT_EXTENSIONS = setOf(
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "rtf", "odt", "zip",
   )
-  // Vídeo sobe direto no Drive (é pesado). O observador avisa o backup, mas não copia no app.
+  // Vídeo na pasta do WhatsApp sobe direto no Drive (é pesado) e não entra nesta varredura.
+  // O anexo que vem no próprio aviso é outra coisa: é copiado na hora, senão some com o apagar.
   private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp")
   private const val VIDEO_NOTIFY_DEBOUNCE_MS = 3_000L
 
@@ -208,8 +209,8 @@ internal object WhatsAppAudioPreserver {
   }
 
   /**
-   * Copia o áudio do aviso enquanto o content URI ainda abre. Uma atualização seguinte
-   * do WhatsApp troca a linha e o anexo some; a cópia local permanece.
+   * Copia o áudio ou o vídeo do aviso enquanto o content URI ainda abre. Uma atualização
+   * seguinte do WhatsApp troca a linha e o anexo some; a cópia local permanece.
    */
   fun saveNotificationAudio(context: Context, audio: IncomingAudio): PreservedAudio? {
     val uri = runCatching { Uri.parse(audio.uri) }.getOrNull() ?: return null
@@ -231,7 +232,8 @@ internal object WhatsAppAudioPreserver {
   ): PreservedAudio? {
     return try {
       input.use { stream ->
-        val identity = NotificationAudio.identity(audio)
+        val video = audio.kind == PreservedAudio.KIND_VIDEO
+        val identity = if (video) NotificationVideo.identity(audio) else NotificationAudio.identity(audio)
         val destDir = File(context.filesDir, DEST_DIR).apply { mkdirs() }
         val temp = File(destDir, "notice-${audio.messageId.take(24)}.part")
         temp.outputStream().use { stream.copyTo(it) }
@@ -244,7 +246,11 @@ internal object WhatsAppAudioPreserver {
           temp.delete()
           return existing
         }
-        val fileName = NotificationAudio.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+        val fileName = if (video) {
+          NotificationVideo.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+        } else {
+          NotificationAudio.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+        }
         if (PreservedAudioStore.hasSameNameAndSize(context, fileName, size)) {
           temp.delete()
           return findByNameAndSize(context, fileName, size)
@@ -271,7 +277,7 @@ internal object WhatsAppAudioPreserver {
           origin = PreservedAudio.ORIGIN_RECEIVED,
           originalModifiedAt = audio.receivedAt,
           preservedAt = System.currentTimeMillis(),
-          kind = PreservedAudio.KIND_AUDIO,
+          kind = if (video) PreservedAudio.KIND_VIDEO else PreservedAudio.KIND_AUDIO,
         )
         if (!PreservedAudioStore.save(context, media)) {
           val kept = PreservedAudioStore.find(context, id)
@@ -282,7 +288,7 @@ internal object WhatsAppAudioPreserver {
         media
       }
     } catch (error: Exception) {
-      Log.e(TAG, "Não foi possível copiar o áudio do aviso", error)
+      Log.e(TAG, "Não foi possível copiar a mídia do aviso", error)
       null
     }
   }

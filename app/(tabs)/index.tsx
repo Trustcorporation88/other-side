@@ -16,7 +16,7 @@ import { openNotificationSettings } from '@otherside/notification-capture';
 import { LinkifiedText } from '@/components/LinkifiedText';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
-import { mediaKindOfMessage, type LinkableKind } from '@/lib/messageMedia';
+import { messageMediaKind, videosForMessage, type LinkableKind } from '@/lib/messageMedia';
 import {
   normalizeWhatsAppPackage,
   presentWhatsAppAccounts,
@@ -53,11 +53,18 @@ const MEDIA_ACTIONS: Record<LinkableKind, { glyph: string; label: string }> = {
   image: { glyph: '▢', label: 'Ver foto' },
   audio: { glyph: '▶', label: 'Ouvir áudio' },
   document: { glyph: '▣', label: 'Abrir documento' },
+  video: { glyph: '▶', label: 'Ver vídeo' },
 };
+
+function videoStatusLabel(status: string): string {
+  if (status === 'not_accessible') return 'O aviso aponta um vídeo, mas o Android bloqueou o acesso.';
+  if (status === 'accessible') return 'O vídeo veio no aviso, mas não foi possível copiá-lo.';
+  return 'O WhatsApp não incluiu o vídeo no aviso.';
+}
 
 export default function MessagesScreen() {
   const router = useRouter();
-  const { mediaByMessage } = useMessageMedia();
+  const { mediaByMessage, senderByMedia, mediaById } = useMessageMedia();
   const [query, setQuery] = useState('');
   const [accountFilter, setAccountFilter] = useState<'all' | WhatsAppAccountId>('all');
   const { notifications, listenerEnabled, nativeAvailable, refresh } = useNotificationCapture();
@@ -199,19 +206,19 @@ export default function MessagesScreen() {
         ) : (
           <View style={styles.messageList}>
             {filteredNotifications.map((notification) => {
-              const mediaKind = mediaKindOfMessage(notification.message);
-              const mediaId = mediaKind ? mediaByMessage.get(notification.id) : undefined;
-              const audioStatusLabel = mediaId ? null : getAudioStatusLabel(notification.audioStatus);
-              return (
-                <Pressable
-                  key={notification.id}
-                  accessibilityRole={mediaId ? 'button' : undefined}
-                  accessibilityLabel={mediaId && mediaKind ? MEDIA_ACTIONS[mediaKind].label : undefined}
-                  disabled={!mediaId}
-                  onPress={() => {
-                    if (mediaId) router.push({ pathname: '/media/[id]', params: { id: mediaId } });
-                  }}
-                  style={({ pressed }) => [styles.messageCard, pressed && styles.pressed]}>
+              const mediaKind = messageMediaKind(notification.message, notification.attachmentKind);
+              const videoIds =
+                mediaKind === 'video' ? videosForMessage(notification.id, senderByMedia, mediaById) : [];
+              const mediaId =
+                videoIds.length > 0 ? videoIds[0] : mediaKind ? mediaByMessage.get(notification.id) : undefined;
+              const severalVideos = videoIds.length > 1;
+              const audioStatusLabel =
+                mediaKind === 'video' || mediaId ? null : getAudioStatusLabel(notification.audioStatus);
+              const openMedia = (id: string) => {
+                router.push({ pathname: '/media/[id]', params: { id } });
+              };
+              const body = (
+                <>
                   <View style={styles.messageHeader}>
                     <View style={styles.messageCopy}>
                       <Text style={styles.messageConversation}>{notification.conversation}</Text>
@@ -230,13 +237,27 @@ export default function MessagesScreen() {
                   {audioStatusLabel ? (
                     <Text style={styles.audioDiagnostic}>{audioStatusLabel}</Text>
                   ) : null}
-                  {mediaKind && mediaId ? (
+                  {severalVideos ? (
+                    videoIds.map((id, index) => (
+                      <Pressable
+                        key={id}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Ver vídeo ${index + 1}`}
+                        onPress={() => openMedia(id)}
+                        style={({ pressed }) => [styles.mediaAction, pressed && styles.pressed]}>
+                        <Text style={styles.mediaActionText}>▶  Ver vídeo {index + 1}</Text>
+                        <Text style={styles.mediaActionArrow}>›</Text>
+                      </Pressable>
+                    ))
+                  ) : mediaKind && mediaId ? (
                     <View style={styles.mediaAction}>
                       <Text style={styles.mediaActionText}>
                         {MEDIA_ACTIONS[mediaKind].glyph}  {MEDIA_ACTIONS[mediaKind].label}
                       </Text>
                       <Text style={styles.mediaActionArrow}>›</Text>
                     </View>
+                  ) : mediaKind === 'video' && notification.audioStatus !== 'saved' ? (
+                    <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
                   ) : mediaKind && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>
                       Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).
@@ -245,6 +266,26 @@ export default function MessagesScreen() {
                   <Text style={styles.messageMeta}>
                     {whatsappAccountLabel(notification.packageName).toUpperCase()} · PRESERVADA NO APARELHO
                   </Text>
+                </>
+              );
+              if (severalVideos) {
+                return (
+                  <View key={notification.id} style={styles.messageCard}>
+                    {body}
+                  </View>
+                );
+              }
+              return (
+                <Pressable
+                  key={notification.id}
+                  accessibilityRole={mediaId ? 'button' : undefined}
+                  accessibilityLabel={mediaId && mediaKind ? MEDIA_ACTIONS[mediaKind].label : undefined}
+                  disabled={!mediaId}
+                  onPress={() => {
+                    if (mediaId) openMedia(mediaId);
+                  }}
+                  style={({ pressed }) => [styles.messageCard, pressed && styles.pressed]}>
+                  {body}
                 </Pressable>
               );
             })}

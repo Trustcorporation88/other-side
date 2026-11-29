@@ -7,7 +7,6 @@ import {
   addNotificationListener,
   getCapturedNotifications,
   getPreservedAudios,
-  hasAllFilesAccess,
   isNativeAvailable,
   type PreservedAudio,
 } from '@otherside/notification-capture';
@@ -111,8 +110,9 @@ function recompute(): void {
     }
     return;
   }
+  // A cópia do aviso fica no app. Não depende da permissão da pasta do WhatsApp.
   const messages = getCapturedNotifications();
-  const preserved = hasAllFilesAccess() ? getPreservedAudios() : [];
+  const preserved = getPreservedAudios();
   const merged = mergeLinks(messages, preserved.map(toLinkMedia), readStored());
   writeStored(merged.stored);
 

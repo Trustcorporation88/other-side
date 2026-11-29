@@ -158,7 +158,7 @@ class OtherSideNotificationCaptureModule : Module() {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       try {
-        activity.startActivity(Intent.createChooser(view, "Abrir documento"))
+        activity.startActivity(Intent.createChooser(view, "Abrir"))
         true
       } catch (_: Exception) {
         false

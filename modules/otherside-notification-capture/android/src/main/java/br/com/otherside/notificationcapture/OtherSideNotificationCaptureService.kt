@@ -65,7 +65,9 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         val id = NotificationContent.idFor(sbn.packageName, sbn.key, notice)
         val mentionsAudio = AudioAttachmentDiagnostics.mentionsAudio(notice.message)
         val audio = NotificationAudio.incoming(sbn.packageName, id, notice)
-        val copied = audio?.let { WhatsAppAudioPreserver.saveNotificationAudio(this, it) } != null
+        // Áudio ganha do vídeo se os dois couberem na mesma linha. Vídeo no disco não entra aqui.
+        val video = if (audio == null) NotificationVideo.incoming(sbn.packageName, id, notice) else null
+        val copied = (audio ?: video)?.let { WhatsAppAudioPreserver.saveNotificationAudio(this, it) } != null
         if (mentionsAudio && !copied) missedVoice = true
         IncomingCapture(
           notification = CapturedNotification(
@@ -78,10 +80,14 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
             isDemo = false,
             audioStatus = when {
               copied -> AudioAttachmentDiagnostics.SAVED
+              video != null -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
               notice.singleFallback || mentionsAudio ->
                 AudioAttachmentDiagnostics.inspect(this, extras, notice.message)
+              NotificationVideo.isVideoNotice(notice.message) ->
+                AudioAttachmentDiagnostics.NOT_PROVIDED
               else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
             },
+            attachmentKind = if (video != null) PreservedAudio.KIND_VIDEO else "",
           ),
           matchDeletionByTime = notice.matchDeletionByTime,
         )
