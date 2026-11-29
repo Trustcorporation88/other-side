@@ -38,11 +38,34 @@ android {
   }
 }
 
+configurations {
+  robolectricSdk
+}
+
 dependencies {
   testImplementation "junit:junit:4.13.2"
   // O org.json do android.jar é só stub ("not mocked") nos testes JVM.
   testImplementation "org.json:json:20240303"
   testImplementation "org.robolectric:robolectric:4.14.1"
+  // O Robolectric baixa este jar sozinho no meio do teste. No CI esse download
+  // falha e derruba a suíte. O Gradle baixa antes, com retry, e o teste só lê o arquivo.
+  robolectricSdk "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7"
+}
+
+def robolectricSdkVersion = "15-robolectric-12650502-i7"
+def robolectricMavenDir = layout.buildDirectory.dir("robolectric-maven")
+
+tasks.register("stageRobolectricSdk", Sync) {
+  from(configurations.robolectricSdk)
+  into(robolectricMavenDir.map {
+    it.dir("org/robolectric/android-all-instrumented/${robolectricSdkVersion}")
+  })
+  rename { "android-all-instrumented-${robolectricSdkVersion}.jar" }
+}
+
+tasks.withType(Test).configureEach {
+  dependsOn("stageRobolectricSdk")
+  systemProperty("maven.repo.local", robolectricMavenDir.get().asFile.absolutePath)
 }
 
 android.testOptions.unitTests.includeAndroidResources = true
