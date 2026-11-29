@@ -9,6 +9,7 @@ import {
   isNativeAvailable,
   type CapturedNotification,
 } from '@otherside/notification-capture';
+import { newestFirst } from '@/lib/messageOrder';
 
 export function useNotificationCapture() {
   const [notifications, setNotifications] = useState<CapturedNotification[]>([]);
@@ -22,7 +23,7 @@ export function useNotificationCapture() {
     }
 
     const records = getCapturedNotifications();
-    setNotifications(Array.isArray(records) ? records : []);
+    setNotifications(newestFirst(Array.isArray(records) ? records : []));
     setListenerEnabled(isListenerEnabled());
   }, []);
 
