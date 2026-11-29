@@ -158,6 +158,44 @@ class NoticeVideoMatchTest {
   }
 
   @Test
+  fun `envio pega so os videos de enviados da mesma conta`() {
+    val sentA = candidate(
+      "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/Sent/VID-A.mp4",
+      at + 1_000,
+    )
+    val sentB = candidate(
+      "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/Sent/VID-B.mp4",
+      at + 4_000,
+    )
+    val received = candidate(
+      "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/VID-in.mp4",
+      at + 500,
+    )
+    val businessSent = candidate(
+      "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Video/Sent/VID-biz.mp4",
+      at + 1_000,
+    )
+    val assigned = NoticeVideoMatch.assign(
+      listOf(
+        NoticeVideoMatch.Notice("com.whatsapp", at, "amor", outgoing = true, slots = 2),
+        NoticeVideoMatch.Notice("com.whatsapp", at, "flavio"),
+      ),
+      listOf(sentA, sentB, received, businessSent),
+    )
+    assertEquals(
+      setOf(sentA.path, sentB.path),
+      assigned.filter { it.first.id == "amor" }.map { it.second.path }.toSet(),
+    )
+    assertEquals(received.path, assigned.single { it.first.id == "flavio" }.second.path)
+
+    val business = NoticeVideoMatch.assign(
+      listOf(NoticeVideoMatch.Notice("com.whatsapp.w4b", at, "biz", outgoing = true, slots = 1)),
+      listOf(sentA, businessSent),
+    )
+    assertEquals(businessSent.path, business.single().second.path)
+  }
+
+  @Test
   fun `caminho legado do business nao cai na conta pessoal`() {
     val legacy = "/storage/emulated/0/WhatsApp Business/Media/WhatsApp Video/VID.mp4"
     assertEquals("com.whatsapp.w4b", WhatsAppAudioPreserver.packageOf(legacy))

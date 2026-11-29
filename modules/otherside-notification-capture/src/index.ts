@@ -15,6 +15,10 @@ export type CapturedNotification = {
   textPreserved?: boolean;
   /** "video" quando o aviso trouxe um anexo de vídeo. */
   attachmentKind?: string;
+  /** Aviso do próprio WhatsApp sobre envio ou download. Fica gravado e some da lista. */
+  systemProgress?: boolean;
+  /** Vídeo que esta conta enviou. */
+  outgoing?: boolean;
 };
 
 export type PreservedAudio = {

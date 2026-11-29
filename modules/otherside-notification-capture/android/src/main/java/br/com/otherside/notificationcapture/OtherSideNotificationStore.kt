@@ -19,6 +19,10 @@ internal data class CapturedNotification(
   val textPreserved: Boolean = true,
   /** "video" quando o aviso trouxe um anexo de vídeo, mesmo que a legenda não diga isso. */
   val attachmentKind: String = "",
+  /** Aviso do próprio WhatsApp (envio ou download). Fica gravado e some da lista. */
+  val systemProgress: Boolean = false,
+  /** Vídeo que esta conta enviou. A busca usa a pasta Enviados. */
+  val outgoing: Boolean = false,
 ) {
   fun toMap(): Map<String, Any> = mapOf(
     "id" to id,
@@ -32,6 +36,8 @@ internal data class CapturedNotification(
     "deleted" to deleted,
     "textPreserved" to textPreserved,
     "attachmentKind" to attachmentKind,
+    "systemProgress" to systemProgress,
+    "outgoing" to outgoing,
   )
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -46,6 +52,8 @@ internal data class CapturedNotification(
     put("deleted", deleted)
     put("textPreserved", textPreserved)
     put("attachmentKind", attachmentKind)
+    put("systemProgress", systemProgress)
+    put("outgoing", outgoing)
   }
 
   companion object {
@@ -65,6 +73,8 @@ internal data class CapturedNotification(
         !DeletedMessage.isPlaceholder(json.optString("message"))
       },
       attachmentKind = json.optString("attachmentKind"),
+      systemProgress = json.optBoolean("systemProgress", false),
+      outgoing = json.optBoolean("outgoing", false),
     )
   }
 }

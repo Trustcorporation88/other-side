@@ -25,6 +25,7 @@ function message(id: string, text: string, minutes: number, extra: Partial<LinkM
     receivedAt: BASE + minutes * MIN,
     packageName: extra.packageName ?? 'com.whatsapp',
     attachmentKind: extra.attachmentKind,
+    outgoing: extra.outgoing,
   };
 }
 
@@ -241,4 +242,26 @@ test('cópia cortada trocada pela inteira mantém a ligação e o remetente', ()
   assert.equal(later.mediaByMessage.get('m'), 'inteira');
   assert.equal(later.senderByMedia.get('inteira')?.sender, 'Bruno');
   assert.equal(later.mediaById.has('cortada'), false);
+});
+
+test('vídeo enviado liga no aviso de envio e o segundo entra na sequência', () => {
+  const outgoing = message('envio', 'Enviou 2 vídeos', 0, {
+    conversation: 'Amor',
+    sender: 'Amor',
+    outgoing: true,
+    attachmentKind: 'video',
+  });
+  const incoming = message('recebido', 'Enviou um vídeo', 0, {
+    conversation: 'Amor',
+    sender: 'Amor',
+    attachmentKind: 'video',
+  });
+  const sentA = media('a', 'VID-A.mp4', 'video', 0.1, { origin: 'sent' });
+  const sentB = media('b', 'VID-B.mp4', 'video', 0.2, { origin: 'sent' });
+  const received = media('c', 'VID-C.mp4', 'video', 0.1, { origin: 'received' });
+  const links = linkMessagesToMedia([outgoing, incoming], [sentA, sentB, received]);
+  const catalog = new Map([sentA, sentB, received].map((item) => [item.id, item]));
+  assert.deepEqual(videosForMessage(outgoing.id, links.senderByMedia, catalog), ['a', 'b']);
+  assert.equal(links.senderByMedia.get('c')?.messageId, incoming.id);
+  assert.equal(links.mediaByMessage.get(incoming.id), 'c');
 });

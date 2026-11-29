@@ -16,6 +16,7 @@ import {
   type MediaSender,
   type StoredLinks,
 } from '@/lib/messageMedia';
+import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
 
 const LINKS_FILE = 'message-media-links.json';
 
@@ -111,7 +112,7 @@ function recompute(): void {
     return;
   }
   // A cópia do aviso fica no app. Não depende da permissão da pasta do WhatsApp.
-  const messages = getCapturedNotifications();
+  const messages = getCapturedNotifications().filter((item) => !isWhatsAppProgressNotice(item));
   const preserved = getPreservedAudios();
   const merged = mergeLinks(messages, preserved.map(toLinkMedia), readStored());
   writeStored(merged.stored);

@@ -17,6 +17,7 @@ import { LinkifiedText } from '@/components/LinkifiedText';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
 import { messageMediaKind, videosForMessage, type LinkableKind } from '@/lib/messageMedia';
+import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
 import {
   normalizeWhatsAppPackage,
   presentWhatsAppAccounts,
@@ -77,6 +78,7 @@ export default function MessagesScreen() {
   const effectiveFilter =
     accountFilter === 'all' || accounts.includes(accountFilter) ? accountFilter : 'all';
   const filteredNotifications = notifications.filter((notification) => {
+    if (isWhatsAppProgressNotice(notification)) return false;
     const account = normalizeWhatsAppPackage(notification.packageName);
     if (effectiveFilter !== 'all' && account !== effectiveFilter) return false;
     const searchableText = `${notification.conversation} ${notification.sender} ${notification.message}`.toLowerCase();
