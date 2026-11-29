@@ -127,6 +127,25 @@ internal object OtherSideNotificationStore {
   }
 
   /**
+   * Atualiza o motivo do vídeo que o aviso não trouxe.
+   * Não troca um arquivo já copiado, nem o aviso que o Android não deixou ler.
+   */
+  fun updateAudioStatus(context: Context, id: String, status: String): CapturedNotification? = synchronized(lock) {
+    val records = readJson(context)
+    var changed: CapturedNotification? = null
+    for (index in 0 until records.length()) {
+      val record = records.optJSONObject(index) ?: continue
+      if (record.optString("id") != id) continue
+      if (!NoticeVideoMatch.replaceStatus(record.optString("audioStatus"), status)) return null
+      record.put("audioStatus", status)
+      changed = CapturedNotification.fromJson(record)
+      break
+    }
+    if (changed != null) writeJson(context, records)
+    changed
+  }
+
+  /**
    * Incorpora o mensagens.json do Drive. JSON inválido não grava nada.
    * Devolve "restored", "unchanged" ou "failed".
    */

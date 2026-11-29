@@ -59,6 +59,11 @@ const MEDIA_ACTIONS: Record<LinkableKind, { glyph: string; label: string }> = {
 function videoStatusLabel(status: string): string {
   if (status === 'not_accessible') return 'O aviso tem um vídeo, mas não foi possível ler o arquivo.';
   if (status === 'accessible') return 'O vídeo veio no aviso, mas não foi possível copiá-lo.';
+  if (status === 'video_no_permission') {
+    return 'Sem permissão para ler os vídeos do WhatsApp. Em Fotos e vídeos, escolha Permitir tudo.';
+  }
+  if (status === 'video_not_downloaded') return 'O vídeo ainda não foi baixado no aparelho.';
+  if (status === 'video_not_found') return 'Não encontrei o vídeo baixado no aparelho.';
   return 'O WhatsApp não incluiu o arquivo de vídeo no aviso.';
 }
 
