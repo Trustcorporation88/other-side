@@ -115,11 +115,11 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         }
       }
       if (incoming.isEmpty()) return
+      val saved = OtherSideNotificationStore.saveIncoming(applicationContext, incoming)
       if (missedVoice) WhatsAppAudioPreserver.watchForIncomingVoice(applicationContext)
       if (missedVideos.isNotEmpty()) {
         WhatsAppAudioPreserver.watchForNoticeVideos(applicationContext, missedVideos)
       }
-      val saved = OtherSideNotificationStore.saveIncoming(applicationContext, incoming)
       val module = OtherSideNotificationCaptureModule.getInstance() ?: return
       saved.forEach(module::emitNotification)
     } catch (error: Exception) {

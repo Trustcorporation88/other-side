@@ -1,6 +1,9 @@
 package br.com.otherside.notificationcapture
 
+import android.Manifest
+import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -97,6 +100,7 @@ internal object WhatsAppAudioPreserver {
 
   private val lock = Any()
   private val pendingNoticeVideos = ArrayList<NoticeVideoMatch.Notice>()
+  private var noticeRetryUntil = 0L
   private val worker = Executors.newSingleThreadExecutor()
   private val observers = mutableListOf<RecursiveFileObserver>()
   private val observedPaths = HashSet<String>()
@@ -110,11 +114,14 @@ internal object WhatsAppAudioPreserver {
   private const val SETTLE_MS = 15_000L
 
   /** Android 11+ com acesso a todos os arquivos concedido. */
-  fun isSupported(): Boolean =
+  fun isSupported(): Boolean = runCatching {
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+  }.getOrDefault(false)
 
   fun start(context: Context) {
     val appContext = context.applicationContext
+    scheduleNoticeVideoRetries(appContext)
+    worker.execute { seekStoredNoticeVideos(appContext) }
     val roots: List<File>
     synchronized(lock) {
       if (!isSupported()) return
@@ -202,7 +209,9 @@ internal object WhatsAppAudioPreserver {
       if (isVideo(file.name)) {
         if (file.isFile && file.length() > 0L) {
           notifyVideoReady()
-          if (matchesPendingNotice(file)) preserveNoticeVideo(context, file)
+          pendingNoticeFor(file)?.let { notice ->
+            preserveNoticeVideo(context, file, notice.receivedAt)
+          }
         }
         return@execute
       }
@@ -212,64 +221,171 @@ internal object WhatsAppAudioPreserver {
 
   /**
    * O aviso falou de um vídeo e não incluiu o arquivo. Procura o que o WhatsApp
-   * já baixou (pasta e MediaStore), agora e de novo quando o download terminar.
+   * já baixou (pasta e MediaStore) agora, e de novo enquanto o download pode terminar.
+   * A lista em memória morre com o processo; a próxima abertura relê os avisos gravados.
    */
   fun watchForNoticeVideos(context: Context, notices: List<NoticeVideoMatch.Notice>) {
     if (notices.isEmpty()) return
     val appContext = context.applicationContext
+    rememberNoticeVideos(notices)
+    scheduleNoticeVideoRetries(appContext)
+    worker.execute { seekNoticeVideos(appContext, notices) }
+  }
+
+  private fun rememberNoticeVideos(notices: List<NoticeVideoMatch.Notice>) {
     synchronized(lock) {
-      val oldest = notices.minOf { it.receivedAt } - NoticeVideoMatch.AFTER_MS
+      val oldest = notices.minOf { it.receivedAt } - NoticeVideoMatch.LATER_AFTER_MS
       pendingNoticeVideos.removeAll { it.receivedAt < oldest }
       for (notice in notices) {
-        val known = pendingNoticeVideos.any { it.id == notice.id }
-        if (!known) pendingNoticeVideos.add(notice)
+        if (pendingNoticeVideos.none { it.id == notice.id }) pendingNoticeVideos.add(notice)
       }
     }
-    worker.execute { seekNoticeVideos(appContext) }
-    scheduler.schedule({ worker.execute { seekNoticeVideos(appContext) } }, SETTLE_MS, TimeUnit.MILLISECONDS)
   }
 
-  private fun matchesPendingNotice(file: File): Boolean {
-    val notices = synchronized(lock) { pendingNoticeVideos.toList() }
-    if (notices.isEmpty()) return false
-    val candidate = NoticeVideoMatch.Candidate(file.absolutePath, file.lastModified(), file.length())
-    return NoticeVideoMatch.assign(notices, listOf(candidate)).isNotEmpty()
-  }
-
-  private fun seekNoticeVideos(context: Context) {
-    val notices = synchronized(lock) { pendingNoticeVideos.toList() }
-    if (notices.isEmpty()) return
-    val files = ArrayList<File>()
-    for (notice in notices) {
-      files.addAll(videoFilesInWindow(notice))
-      files.addAll(videoFilesFromMediaStore(context, notice))
+  private fun scheduleNoticeVideoRetries(context: Context) {
+    val appContext = context.applicationContext
+    val now = System.currentTimeMillis()
+    synchronized(lock) {
+      if (noticeRetryUntil > now) return
+      noticeRetryUntil = now + NoticeVideoMatch.RETRY_DELAYS_MS.last()
     }
-    copyAssignedNoticeVideos(context, notices, files)
+    for (delay in NoticeVideoMatch.RETRY_DELAYS_MS) {
+      scheduler.schedule({
+        worker.execute { seekStoredNoticeVideos(appContext) }
+        if (delay == NoticeVideoMatch.RETRY_DELAYS_MS.last()) {
+          synchronized(lock) { noticeRetryUntil = 0L }
+        }
+      }, delay, TimeUnit.MILLISECONDS)
+    }
+  }
+
+  private fun seekStoredNoticeVideos(context: Context) {
+    val now = System.currentTimeMillis()
+    val notices = OtherSideNotificationStore.getAll(context).mapNotNull { record ->
+      val videoNotice = record.attachmentKind == PreservedAudio.KIND_VIDEO ||
+        NotificationVideo.isVideoNotice(record.message)
+      if (!NoticeVideoMatch.needsLookup(record.audioStatus, videoNotice, record.receivedAt, now)) {
+        return@mapNotNull null
+      }
+      NoticeVideoMatch.Notice(record.packageName, record.receivedAt, record.id)
+    }
+    if (notices.isEmpty()) return
+    rememberNoticeVideos(notices)
+    seekNoticeVideos(context, notices)
+  }
+
+  private fun pendingNoticeFor(file: File): NoticeVideoMatch.Notice? {
+    val notices = synchronized(lock) { pendingNoticeVideos.toList() }
+    if (notices.isEmpty() || file.length() <= 0L) return null
+    val now = System.currentTimeMillis()
+    val stamp = NoticeVideoMatch.bestStamp(
+      notices.map { it.receivedAt }.toLongArray(),
+      longArrayOf(file.lastModified(), now),
+      NoticeVideoMatch.BEFORE_MS,
+      NoticeVideoMatch.LATER_AFTER_MS,
+    )
+    if (stamp <= 0L) return null
+    val candidate = NoticeVideoMatch.Candidate(file.absolutePath, stamp, file.length())
+    return NoticeVideoMatch.assign(notices, listOf(candidate), NoticeVideoMatch.LATER_AFTER_MS)
+      .firstOrNull()
+      ?.first
+  }
+
+  private data class VideoHit(
+    val path: String,
+    val modifiedAt: Long,
+    val sizeBytes: Long,
+    val file: File?,
+    val contentUri: String?,
+    val displayName: String,
+  )
+
+  internal fun seekNoticeVideos(context: Context, notices: List<NoticeVideoMatch.Notice>) {
+    if (notices.isEmpty()) return
+    val afterMs = NoticeVideoMatch.LATER_AFTER_MS
+    val hits = LinkedHashMap<String, VideoHit>()
+    for (file in videoFilesInWindow(notices, afterMs)) {
+      val stamp = NoticeVideoMatch.bestStamp(
+        notices.map { it.receivedAt }.toLongArray(),
+        longArrayOf(file.lastModified()),
+        NoticeVideoMatch.BEFORE_MS,
+        afterMs,
+      )
+      if (stamp <= 0L) continue
+      hits.putIfAbsent(
+        file.absolutePath,
+        VideoHit(file.absolutePath, stamp, file.length(), file, null, file.name),
+      )
+    }
+    for (hit in videoHitsFromMediaStore(context, notices, afterMs)) {
+      val current = hits[hit.path]
+      if (current == null) {
+        hits[hit.path] = hit
+      } else if (current.contentUri == null && hit.contentUri != null) {
+        hits[hit.path] = current.copy(contentUri = hit.contentUri)
+      }
+    }
+    val candidates = hits.values.map { hit ->
+      NoticeVideoMatch.Candidate(hit.path, hit.modifiedAt, hit.sizeBytes)
+    }
+    val assigned = NoticeVideoMatch.assign(notices, candidates, afterMs)
+    val savedIds = HashSet<String>()
+    for ((notice, candidate) in assigned) {
+      val hit = hits[candidate.path] ?: continue
+      val saved = when {
+        hit.file != null && hit.file.isFile && hit.file.length() > 0L ->
+          preserveNoticeVideo(context, hit.file, notice.receivedAt)
+        !hit.contentUri.isNullOrBlank() -> preserveNoticeContent(context, hit, notice)
+        else -> null
+      }
+      if (saved != null) savedIds.add(notice.id)
+    }
+    val now = System.currentTimeMillis()
+    val folderReadable = isSupported()
+    val searchable = NoticeVideoMatch.canSearchVideos(folderReadable, videoAccess(context))
+    for (notice in notices) {
+      val status = if (notice.id in savedIds) {
+        AudioAttachmentDiagnostics.SAVED
+      } else {
+        NoticeVideoMatch.reason(searchable, folderReadable, now, notice.receivedAt)
+      }
+      val updated = OtherSideNotificationStore.updateAudioStatus(context, notice.id, status)
+      if (updated != null) {
+        OtherSideNotificationCaptureModule.getInstance()?.emitNotification(updated)
+      }
+      if (notice.id in savedIds) {
+        synchronized(lock) { pendingNoticeVideos.removeAll { it.id == notice.id } }
+      }
+    }
   }
 
   internal fun copyAssignedNoticeVideos(
     context: Context,
     notices: List<NoticeVideoMatch.Notice>,
     files: List<File>,
+    afterMs: Long = NoticeVideoMatch.AFTER_MS,
   ): List<PreservedAudio> {
     val candidates = files.map { file ->
       NoticeVideoMatch.Candidate(file.absolutePath, file.lastModified(), file.length())
     }
-    val assigned = NoticeVideoMatch.assign(notices, candidates)
-    return assigned.mapNotNull { (_, candidate) -> preserveNoticeVideo(context, File(candidate.path)) }
+    val assigned = NoticeVideoMatch.assign(notices, candidates, afterMs)
+    return assigned.mapNotNull { (notice, candidate) ->
+      preserveNoticeVideo(context, File(candidate.path), notice.receivedAt)
+    }
   }
 
-  private fun videoFilesInWindow(notice: NoticeVideoMatch.Notice): List<File> {
-    if (!isSupported()) return emptyList()
+  private fun videoFilesInWindow(notices: List<NoticeVideoMatch.Notice>, afterMs: Long): List<File> {
+    if (!isSupported() || notices.isEmpty()) return emptyList()
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return emptyList()
-    val start = notice.receivedAt - NoticeVideoMatch.BEFORE_MS
-    val end = notice.receivedAt + NoticeVideoMatch.AFTER_MS
+    val start = notices.minOf { it.receivedAt } - NoticeVideoMatch.BEFORE_MS
+    val end = notices.maxOf { it.receivedAt } + afterMs
     val found = ArrayList<File>()
     for (relative in VIDEO_RELATIVE_ROOTS) {
       val root = File(base, relative)
-      if (!root.isDirectory) continue
-      if (!NoticeVideoMatch.accepts(notice.packageName, root.absolutePath + "/clip.mp4")) continue
+      if (!root.isDirectory || root.list() == null) continue
+      val sample = root.absolutePath + "/clip.mp4"
+      if (notices.none { NoticeVideoMatch.accepts(it.packageName, sample) }) continue
       runCatching {
         root.walkTopDown()
           .filter { file ->
@@ -285,40 +401,56 @@ internal object WhatsAppAudioPreserver {
     return found
   }
 
-  private fun videoFilesFromMediaStore(context: Context, notice: NoticeVideoMatch.Notice): List<File> {
+  private fun videoHitsFromMediaStore(
+    context: Context,
+    notices: List<NoticeVideoMatch.Notice>,
+    afterMs: Long,
+  ): List<VideoHit> {
+    if (notices.isEmpty()) return emptyList()
+    if (videoAccess(context) != NoticeVideoMatch.VideoAccess.FULL && !isSupported()) return emptyList()
     val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
     } else {
       MediaStore.Video.Media.EXTERNAL_CONTENT_URI
     }
     val projection = mutableListOf(
+      MediaStore.MediaColumns._ID,
       MediaStore.MediaColumns.DISPLAY_NAME,
       MediaStore.MediaColumns.SIZE,
       MediaStore.MediaColumns.DATE_MODIFIED,
+      MediaStore.MediaColumns.DATE_ADDED,
       MediaStore.MediaColumns.DATA,
     )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
     }
-    val start = (notice.receivedAt - NoticeVideoMatch.BEFORE_MS) / 1000L
-    val end = (notice.receivedAt + NoticeVideoMatch.AFTER_MS) / 1000L
-    val selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ? AND ${MediaStore.MediaColumns.DATE_MODIFIED} <= ?"
-    val args = arrayOf(start.toString(), end.toString())
+    val start = (notices.minOf { it.receivedAt } - NoticeVideoMatch.BEFORE_MS) / 1000L
+    val end = (notices.maxOf { it.receivedAt } + afterMs) / 1000L
+    val modified = MediaStore.MediaColumns.DATE_MODIFIED
+    val added = MediaStore.MediaColumns.DATE_ADDED
+    val selection = "($modified >= ? AND $modified <= ?) OR ($added >= ? AND $added <= ?)"
+    val window = start.toString()
+    val windowEnd = end.toString()
+    val args = arrayOf(window, windowEnd, window, windowEnd)
     val cursor = runCatching {
       context.contentResolver.query(collection, projection.toTypedArray(), selection, args, null)
     }.getOrNull() ?: return emptyList()
-    val found = ArrayList<File>()
+    val times = notices.map { it.receivedAt }.toLongArray()
+    val found = ArrayList<VideoHit>()
     cursor.use { rows ->
+      val idCol = rows.getColumnIndex(MediaStore.MediaColumns._ID)
       val nameCol = rows.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
       val sizeCol = rows.getColumnIndex(MediaStore.MediaColumns.SIZE)
       val modifiedCol = rows.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+      val addedCol = rows.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
       val dataCol = rows.getColumnIndex(MediaStore.MediaColumns.DATA)
       val relativeCol = rows.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
       if (nameCol < 0) return@use
       while (rows.moveToNext()) {
         val name = rows.getString(nameCol)?.trim().orEmpty()
         val size = if (sizeCol >= 0) rows.getLong(sizeCol) else 0L
-        val modified = if (modifiedCol >= 0) rows.getLong(modifiedCol) * 1000L else 0L
+        val modifiedAt = if (modifiedCol >= 0) rows.getLong(modifiedCol) * 1000L else 0L
+        val addedAt = if (addedCol >= 0) rows.getLong(addedCol) * 1000L else 0L
         val data = if (dataCol >= 0) rows.getString(dataCol).orEmpty() else ""
         val relative = if (relativeCol >= 0) rows.getString(relativeCol).orEmpty() else ""
         val path = when {
@@ -330,32 +462,106 @@ internal object WhatsAppAudioPreserver {
           }
           else -> ""
         }
-        if (path.isBlank() || size <= 0L || modified <= 0L) continue
-        if (!NoticeVideoMatch.accepts(notice.packageName, path)) continue
+        if (path.isBlank() || size <= 0L) continue
+        if (notices.none { NoticeVideoMatch.accepts(it.packageName, path) }) continue
+        val stamp = NoticeVideoMatch.bestStamp(
+          times,
+          longArrayOf(modifiedAt, addedAt),
+          NoticeVideoMatch.BEFORE_MS,
+          afterMs,
+        )
+        if (stamp <= 0L) continue
         val file = File(path)
-        if (file.isFile && file.length() > 0L) found.add(file)
+        val readable = file.isFile && file.length() > 0L
+        val uri = if (idCol >= 0 && !rows.isNull(idCol)) {
+          ContentUris.withAppendedId(collection, rows.getLong(idCol)).toString()
+        } else {
+          null
+        }
+        if (!readable && uri.isNullOrBlank()) continue
+        found.add(
+          VideoHit(
+            path = path,
+            modifiedAt = stamp,
+            sizeBytes = if (readable) file.length() else size,
+            file = if (readable) file else null,
+            contentUri = uri,
+            displayName = name.ifBlank { file.name },
+          ),
+        )
       }
     }
     return found
   }
 
-  private fun preserveNoticeVideo(context: Context, file: File): PreservedAudio? {
+  internal fun videoAccess(context: Context): NoticeVideoMatch.VideoAccess {
+    if (Build.VERSION.SDK_INT >= 33) {
+      if (granted(context, Manifest.permission.READ_MEDIA_VIDEO)) return NoticeVideoMatch.VideoAccess.FULL
+      if (Build.VERSION.SDK_INT >= 34 && granted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) {
+        return NoticeVideoMatch.VideoAccess.PARTIAL
+      }
+      return NoticeVideoMatch.VideoAccess.NONE
+    }
+    return if (granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)) {
+      NoticeVideoMatch.VideoAccess.FULL
+    } else {
+      NoticeVideoMatch.VideoAccess.NONE
+    }
+  }
+
+  private fun granted(context: Context, permission: String): Boolean =
+    context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+  private fun preserveNoticeVideo(context: Context, file: File, noticeAt: Long): PreservedAudio? {
     if (!isVideo(file.name) || !file.isFile || file.length() == 0L) return null
     if (originOf(file.absolutePath) == PreservedAudio.ORIGIN_SENT) return null
     if (!NoticeVideoMatch.accepts(packageOf(file.absolutePath), file.absolutePath)) return null
     if (PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())) {
-      return findByPath(context, file.absolutePath, file.length())
+      return stampNoticeTime(context, findByPath(context, file.absolutePath, file.length()), noticeAt)
     }
     if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length())) {
-      return findByNameAndSize(context, file.name, file.length())
+      return stampNoticeTime(context, findByNameAndSize(context, file.name, file.length()), noticeAt)
     }
     val media = copyToApp(context, file) ?: return null
-    return if (PreservedAudioStore.save(context, media)) {
-      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(media)
-      media
-    } else {
-      PreservedAudioStore.find(context, media.id)
+    return stampNoticeTime(context, media, noticeAt)
+  }
+
+  private fun preserveNoticeContent(
+    context: Context,
+    hit: VideoHit,
+    notice: NoticeVideoMatch.Notice,
+  ): PreservedAudio? {
+    val uri = hit.contentUri ?: return null
+    if (!NoticeVideoMatch.accepts(notice.packageName, hit.path)) return null
+    val stream = runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull()
+      ?: return null
+    val incoming = IncomingAudio(
+      uri = uri,
+      mimeType = "video/mp4",
+      packageName = NoticeVideoMatch.accountOf(notice.packageName),
+      receivedAt = notice.receivedAt,
+      messageId = notice.id,
+      kind = PreservedAudio.KIND_VIDEO,
+    )
+    val written = writeNotificationMedia(context, incoming, hit.displayName, stream)
+    return written.media
+  }
+
+  /** O cartão liga o arquivo pelo horário do aviso, mesmo se o download terminou depois. */
+  private fun stampNoticeTime(context: Context, media: PreservedAudio?, noticeAt: Long): PreservedAudio? {
+    if (media == null) return null
+    val stamped = if (noticeAt > 0L) media.copy(originalModifiedAt = noticeAt) else media
+    if (PreservedAudioStore.find(context, stamped.id)?.originalModifiedAt == stamped.originalModifiedAt) {
+      return stamped
     }
+    if (!PreservedAudioStore.save(context, stamped)) {
+      PreservedAudioStore.delete(context, stamped.id)
+      if (!PreservedAudioStore.save(context, stamped)) {
+        return PreservedAudioStore.find(context, stamped.id)
+      }
+    }
+    OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(stamped)
+    return stamped
   }
 
   private fun notifyVideoReady() {

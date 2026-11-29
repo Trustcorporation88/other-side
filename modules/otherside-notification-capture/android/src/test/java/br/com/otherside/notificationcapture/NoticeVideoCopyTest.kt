@@ -6,6 +6,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -42,6 +43,74 @@ class NoticeVideoCopyTest {
     )
     assertTrue(again.isEmpty())
     assertEquals(1, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
+  }
+
+  @Test
+  fun `copia o video que chegou duas horas depois e ignora o que passou de seis`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val at = 1_700_000_000_000L
+    val late = video(context, "com.whatsapp/WhatsApp/Media/WhatsApp Video/VID-late.mp4", at + 2 * 60 * 60 * 1000)
+    val tooLate = video(context, "com.whatsapp/WhatsApp/Media/WhatsApp Video/VID-next.mp4", at + 7 * 60 * 60 * 1000)
+    val sent = video(context, "com.whatsapp/WhatsApp/Media/WhatsApp Video/Sent/VID-sent.mp4", at + 2 * 60 * 60 * 1000)
+
+    val copied = WhatsAppAudioPreserver.copyAssignedNoticeVideos(
+      context,
+      listOf(NoticeVideoMatch.Notice("com.whatsapp", at, "flavio")),
+      listOf(late, tooLate, sent),
+      NoticeVideoMatch.LATER_AFTER_MS,
+    )
+
+    assertEquals(listOf("VID-late.mp4"), copied.map { it.fileName })
+    assertEquals(at, copied.single().originalModifiedAt)
+    assertEquals(1, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
+  }
+
+  @Test
+  fun `sem permissao o cartao nao diz que o arquivo nao veio no aviso`() {
+    val context = RuntimeEnvironment.getApplication()
+    OtherSideNotificationStore.clear(context)
+    val at = System.currentTimeMillis()
+    OtherSideNotificationStore.save(
+      context,
+      CapturedNotification(
+        id = "flavio",
+        conversation = "FLÁVIO 0223",
+        sender = "FLÁVIO 0223",
+        message = "Enviou um vídeo (1:53)",
+        receivedAt = at,
+        packageName = "com.whatsapp",
+        isDemo = false,
+        audioStatus = AudioAttachmentDiagnostics.NOT_PROVIDED,
+        attachmentKind = PreservedAudio.KIND_VIDEO,
+      ),
+    )
+
+    WhatsAppAudioPreserver.seekNoticeVideos(
+      context,
+      listOf(NoticeVideoMatch.Notice("com.whatsapp", at, "flavio")),
+    )
+    assertEquals(
+      NoticeVideoMatch.STATUS_NO_PERMISSION,
+      OtherSideNotificationStore.getAll(context).single().audioStatus,
+    )
+
+    Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.READ_MEDIA_VIDEO)
+    WhatsAppAudioPreserver.seekNoticeVideos(
+      context,
+      listOf(NoticeVideoMatch.Notice("com.whatsapp", at, "flavio")),
+    )
+    assertEquals(
+      NoticeVideoMatch.STATUS_NOT_DOWNLOADED,
+      OtherSideNotificationStore.getAll(context).single().audioStatus,
+    )
+
+    OtherSideNotificationStore.updateAudioStatus(context, "flavio", AudioAttachmentDiagnostics.SAVED)
+    WhatsAppAudioPreserver.seekNoticeVideos(
+      context,
+      listOf(NoticeVideoMatch.Notice("com.whatsapp", at - 7 * 60 * 60 * 1000, "flavio")),
+    )
+    assertEquals(AudioAttachmentDiagnostics.SAVED, OtherSideNotificationStore.getAll(context).single().audioStatus)
   }
 
   private fun video(context: android.content.Context, relative: String, modifiedAt: Long): File {
