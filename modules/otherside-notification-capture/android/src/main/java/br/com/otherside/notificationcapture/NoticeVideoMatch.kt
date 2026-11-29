@@ -3,9 +3,10 @@ package br.com.otherside.notificationcapture
 import java.util.Locale
 
 /**
- * O aviso disse que chegou um vídeo, mas não trouxe o arquivo.
- * Procuramos o vídeo que o WhatsApp já baixou: mesma conta, fora de Enviados,
- * o mais próximo do horário do aviso. Sem arquivo nessa janela, não inventamos.
+ * O aviso falou de um vídeo, mas não trouxe o arquivo.
+ * Quem recebeu: o vídeo baixado, fora de Enviados. Quem enviou: a pasta Enviados,
+ * na mesma conta e no horário do aviso. Vários vídeos no mesmo aviso pegam vários arquivos.
+ * Sem arquivo nessa janela, não inventamos.
  *
  * A janela é de 2 minutos antes do aviso até 6 horas depois. Tentamos de novo
  * enquanto ela não fecha. Sem arquivo nessa janela, não inventamos.
@@ -30,24 +31,35 @@ internal object NoticeVideoMatch {
   /** Acesso a vídeos do MediaStore. "Algumas fotos" no Android 14 não entra. */
   enum class VideoAccess { NONE, PARTIAL, FULL }
 
-  data class Notice(val packageName: String, val receivedAt: Long, val id: String)
+  data class Notice(
+    val packageName: String,
+    val receivedAt: Long,
+    val id: String,
+    val outgoing: Boolean = false,
+    val slots: Int = 1,
+  )
 
   data class Candidate(val path: String, val modifiedAt: Long, val sizeBytes: Long)
 
   fun accountOf(packageName: String): String =
     if (packageName == "com.whatsapp.w4b") "com.whatsapp.w4b" else "com.whatsapp"
 
-  fun accepts(noticePackage: String, path: String): Boolean {
+  fun accepts(noticePackage: String, path: String): Boolean =
+    accepts(Notice(noticePackage, 0L, ""), path)
+
+  /** Recebido fica fora de Enviados. Enviado só entra em Enviados, na mesma conta. */
+  fun accepts(notice: Notice, path: String): Boolean {
     val name = path.substringAfterLast('/').substringAfterLast('\\')
     if (!WhatsAppAudioPreserver.isVideo(name)) return false
-    if (WhatsAppAudioPreserver.originOf(path) == PreservedAudio.ORIGIN_SENT) return false
+    val sent = WhatsAppAudioPreserver.originOf(path) == PreservedAudio.ORIGIN_SENT
+    if (sent != notice.outgoing) return false
     val lower = path.replace('\\', '/').lowercase(Locale.ROOT)
     if (!lower.contains("whatsapp video")) return false
-    return WhatsAppAudioPreserver.packageOf(path) == accountOf(noticePackage)
+    return WhatsAppAudioPreserver.packageOf(path) == accountOf(notice.packageName)
   }
 
   /**
-   * Cada aviso fica com no máximo um arquivo, e cada arquivo com um aviso.
+   * Cada aviso fica com até `slots` arquivos, e cada arquivo com um aviso.
    * Empate: o arquivo de depois do aviso ganha do arquivo de antes.
    */
   fun assign(
@@ -61,7 +73,7 @@ internal object NoticeVideoMatch {
     for (notice in notices) {
       for (candidate in candidates) {
         if (candidate.sizeBytes <= 0L) continue
-        if (!accepts(notice.packageName, candidate.path)) continue
+        if (!accepts(notice, candidate.path)) continue
         val delta = candidate.modifiedAt - notice.receivedAt
         if (delta < -BEFORE_MS || delta > afterMs) continue
         val cost = if (delta >= 0) delta else -delta * 2
@@ -69,11 +81,14 @@ internal object NoticeVideoMatch {
       }
     }
     scored.sortWith(compareBy<Scored> { it.cost }.thenBy { it.candidate.path })
-    val usedNotices = HashSet<String>()
+    val usedCounts = HashMap<String, Int>()
     val usedPaths = HashSet<String>()
     val chosen = ArrayList<Pair<Notice, Candidate>>()
     for (item in scored) {
-      if (!usedNotices.add(item.notice.id) || !usedPaths.add(item.candidate.path)) continue
+      val slots = item.notice.slots.coerceAtLeast(1)
+      val used = usedCounts[item.notice.id] ?: 0
+      if (used >= slots || !usedPaths.add(item.candidate.path)) continue
+      usedCounts[item.notice.id] = used + 1
       chosen.add(item.notice to item.candidate)
     }
     return chosen

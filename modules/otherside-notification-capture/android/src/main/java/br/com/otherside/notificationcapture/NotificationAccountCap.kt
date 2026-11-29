@@ -15,9 +15,10 @@ internal object NotificationAccountCap {
       for (index in 0 until records.length()) {
         val record = records.optJSONObject(index) ?: continue
         val account = accountOf(record.optString("packageName"))
+        val countsTowardCap = WhatsAppSystemNotice.countsInCap(record)
         val used = counts[account] ?: 0
-        if (used >= maxPerAccount) continue
-        counts[account] = used + 1
+        if (countsTowardCap && used >= maxPerAccount) continue
+        if (countsTowardCap) counts[account] = used + 1
         put(record)
       }
     }

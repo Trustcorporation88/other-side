@@ -113,6 +113,71 @@ class NoticeVideoCopyTest {
     assertEquals(AudioAttachmentDiagnostics.SAVED, OtherSideNotificationStore.getAll(context).single().audioStatus)
   }
 
+  @Test
+  fun `copia os videos enviados no horario do aviso e nao mexe no recebido`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val at = 1_700_000_000_000L
+    val sent = video(context, "com.whatsapp/WhatsApp/Media/WhatsApp Video/Sent/VID-sent.mp4", at + 2_000)
+    val sentTwo = video(context, "com.whatsapp/WhatsApp/Media/WhatsApp Video/Sent/VID-sent-2.mp4", at + 8_000)
+    val received = video(context, "com.whatsapp/WhatsApp/Media/WhatsApp Video/VID-in.mp4", at + 1_000)
+    val businessSent = video(
+      context,
+      "com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Video/Sent/VID-biz.mp4",
+      at + 2_000,
+    )
+
+    val copied = WhatsAppAudioPreserver.copyAssignedNoticeVideos(
+      context,
+      listOf(
+        NoticeVideoMatch.Notice("com.whatsapp", at, "amor", outgoing = true, slots = 2),
+        NoticeVideoMatch.Notice("com.whatsapp", at, "flavio"),
+      ),
+      listOf(sent, sentTwo, received, businessSent),
+    )
+
+    val byName = copied.associateBy { it.fileName }
+    assertEquals(setOf("VID-sent.mp4", "VID-sent-2.mp4", "VID-in.mp4"), byName.keys)
+    assertEquals(PreservedAudio.ORIGIN_SENT, byName.getValue("VID-sent.mp4").origin)
+    assertEquals(PreservedAudio.ORIGIN_SENT, byName.getValue("VID-sent-2.mp4").origin)
+    assertEquals(at, byName.getValue("VID-sent.mp4").originalModifiedAt)
+    assertEquals(PreservedAudio.ORIGIN_RECEIVED, byName.getValue("VID-in.mp4").origin)
+    assertEquals("com.whatsapp", byName.getValue("VID-sent.mp4").sourcePackage)
+  }
+
+  @Test
+  fun `aviso de envio ja gravado vira cartao na conversa sem apagar o progresso`() {
+    val context = RuntimeEnvironment.getApplication()
+    OtherSideNotificationStore.clear(context)
+    val at = 1_700_000_060_000L
+    OtherSideNotificationStore.save(
+      context,
+      CapturedNotification(
+        id = "progress",
+        conversation = "WhatsApp",
+        sender = "WhatsApp",
+        message = "Enviando 2 vídeos para Amor",
+        receivedAt = at,
+        packageName = "com.whatsapp",
+        isDemo = false,
+      ),
+    )
+
+    WhatsAppSystemNotice.materializeOutgoing(context)
+    val all = OtherSideNotificationStore.getAll(context)
+    val card = all.single { it.outgoing }
+    assertEquals("Amor", card.conversation)
+    assertEquals("Amor", card.sender)
+    assertEquals("Enviou 2 vídeos", card.message)
+    assertEquals(at, card.receivedAt)
+    assertEquals(PreservedAudio.KIND_VIDEO, card.attachmentKind)
+    assertEquals(true, all.any { it.id == "progress" && it.message.contains("Enviando") })
+    assertEquals(2, all.size)
+
+    WhatsAppSystemNotice.materializeOutgoing(context)
+    assertEquals(2, OtherSideNotificationStore.getAll(context).size)
+  }
+
   private fun video(context: android.content.Context, relative: String, modifiedAt: Long): File {
     val file = File(context.cacheDir, relative)
     file.parentFile?.mkdirs()

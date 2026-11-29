@@ -23,6 +23,8 @@ export type LinkMessage = {
   packageName: string;
   /** "video" quando o aviso trouxe o arquivo, mesmo com uma legenda qualquer. */
   attachmentKind?: string;
+  /** Vídeo que esta conta enviou. Só liga arquivo da pasta Enviados. */
+  outgoing?: boolean;
 };
 
 export type LinkMedia = {
@@ -162,7 +164,10 @@ type Pair = { message: LinkMessage; media: LinkMedia; cost: number; exact: boole
 
 function pairCost(message: LinkMessage, media: LinkMedia, kind: LinkableKind, docName: string | null): Pair | null {
   if (media.kind !== kind) return null;
-  if (media.origin === 'sent') return null;
+  const sentFile = media.origin === 'sent';
+  const outgoing = message.outgoing === true;
+  if (sentFile !== outgoing) return null;
+  if (sentFile && kind !== 'video') return null;
   if (accountOf(media.sourcePackage) !== accountOf(message.packageName)) return null;
   const delta = media.moment - message.receivedAt;
 
@@ -259,7 +264,8 @@ function keepChronologicalOrder(chosen: Map<string, Pair>): void {
   const groups = new Map<string, Pair[]>();
   for (const pair of chosen.values()) {
     if (pair.exact) continue;
-    const key = `${accountOf(pair.message.packageName)}|${pair.media.kind}`;
+    const direction = pair.media.origin === 'sent' ? 'sent' : 'received';
+    const key = `${accountOf(pair.message.packageName)}|${pair.media.kind}|${direction}`;
     const group = groups.get(key);
     if (group) group.push(pair);
     else groups.set(key, [pair]);
@@ -291,11 +297,14 @@ function attributeBursts(
   const anchors = [...chosen.values()].filter((pair) => pair.media.kind !== 'document');
   if (anchors.length === 0) return;
   for (const item of media) {
-    if (senderByMedia.has(item.id) || item.origin === 'sent' || item.kind === 'document') continue;
+    const itemSent = item.origin === 'sent';
+    if (senderByMedia.has(item.id) || item.kind === 'document') continue;
+    if (itemSent && item.kind !== 'video') continue;
     let best: Pair | null = null;
     let bestGap = Infinity;
     for (const anchor of anchors) {
       if (anchor.media.kind !== item.kind) continue;
+      if (itemSent !== (anchor.message.outgoing === true)) continue;
       if (accountOf(anchor.media.sourcePackage) !== accountOf(item.sourcePackage)) continue;
       if (item.moment < anchor.message.receivedAt - MEDIA_BEFORE_MS) continue;
       const gap = Math.abs(item.moment - anchor.media.moment);

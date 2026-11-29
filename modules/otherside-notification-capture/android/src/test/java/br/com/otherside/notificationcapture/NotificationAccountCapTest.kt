@@ -29,8 +29,48 @@ class NotificationAccountCapTest {
     assertEquals("business-2", capped.getJSONObject(202).getString("id"))
   }
 
+  @Test
+  fun `aviso de progresso fica gravado e nao ocupa vaga`() {
+    val records = JSONArray()
+    records.put(progress("progress-new", "Enviando 2 vídeos para Amor"))
+    records.put(item("real-0", "com.whatsapp"))
+    repeat(200) { index -> records.put(item("real-${index + 1}", "com.whatsapp")) }
+    records.put(progress("progress-old", "Sending..."))
+    records.put(flagged("progress-flag"))
+
+    val capped = NotificationAccountCap.cap(records, maxPerAccount = 200)
+
+    val ids = buildList {
+      for (index in 0 until capped.length()) add(capped.getJSONObject(index).getString("id"))
+    }
+    assertEquals(203, capped.length())
+    assertEquals(true, ids.contains("progress-new"))
+    assertEquals(true, ids.contains("progress-old"))
+    assertEquals(true, ids.contains("progress-flag"))
+    assertEquals(true, ids.contains("real-0"))
+    assertEquals(true, ids.contains("real-199"))
+    assertEquals(false, ids.contains("real-200"))
+  }
+
   private fun item(id: String, packageName: String): JSONObject = JSONObject().apply {
     put("id", id)
     put("packageName", packageName)
+  }
+
+  private fun progress(id: String, message: String): JSONObject = JSONObject().apply {
+    put("id", id)
+    put("packageName", "com.whatsapp")
+    put("conversation", "WhatsApp")
+    put("sender", "WhatsApp")
+    put("message", message)
+  }
+
+  private fun flagged(id: String): JSONObject = JSONObject().apply {
+    put("id", id)
+    put("packageName", "com.whatsapp")
+    put("conversation", "Amor")
+    put("sender", "Amor")
+    put("message", "Oi")
+    put("systemProgress", true)
   }
 }

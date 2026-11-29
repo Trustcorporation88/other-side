@@ -210,7 +210,7 @@ internal object WhatsAppAudioPreserver {
         if (file.isFile && file.length() > 0L) {
           notifyVideoReady()
           pendingNoticeFor(file)?.let { notice ->
-            preserveNoticeVideo(context, file, notice.receivedAt)
+            preserveNoticeVideo(context, file, notice)
           }
         }
         return@execute
@@ -260,14 +260,22 @@ internal object WhatsAppAudioPreserver {
   }
 
   private fun seekStoredNoticeVideos(context: Context) {
+    WhatsAppSystemNotice.materializeOutgoing(context)
     val now = System.currentTimeMillis()
     val notices = OtherSideNotificationStore.getAll(context).mapNotNull { record ->
+      if (WhatsAppSystemNotice.isHiddenProgress(record)) return@mapNotNull null
       val videoNotice = record.attachmentKind == PreservedAudio.KIND_VIDEO ||
         NotificationVideo.isVideoNotice(record.message)
       if (!NoticeVideoMatch.needsLookup(record.audioStatus, videoNotice, record.receivedAt, now)) {
         return@mapNotNull null
       }
-      NoticeVideoMatch.Notice(record.packageName, record.receivedAt, record.id)
+      NoticeVideoMatch.Notice(
+        record.packageName,
+        record.receivedAt,
+        record.id,
+        outgoing = record.outgoing,
+        slots = if (record.outgoing) WhatsAppSystemNotice.videoSlots(record.message) else 1,
+      )
     }
     if (notices.isEmpty()) return
     rememberNoticeVideos(notices)
@@ -329,22 +337,23 @@ internal object WhatsAppAudioPreserver {
       NoticeVideoMatch.Candidate(hit.path, hit.modifiedAt, hit.sizeBytes)
     }
     val assigned = NoticeVideoMatch.assign(notices, candidates, afterMs)
-    val savedIds = HashSet<String>()
+    val savedCounts = HashMap<String, Int>()
     for ((notice, candidate) in assigned) {
       val hit = hits[candidate.path] ?: continue
       val saved = when {
         hit.file != null && hit.file.isFile && hit.file.length() > 0L ->
-          preserveNoticeVideo(context, hit.file, notice.receivedAt)
+          preserveNoticeVideo(context, hit.file, notice)
         !hit.contentUri.isNullOrBlank() -> preserveNoticeContent(context, hit, notice)
         else -> null
       }
-      if (saved != null) savedIds.add(notice.id)
+      if (saved != null) savedCounts[notice.id] = (savedCounts[notice.id] ?: 0) + 1
     }
     val now = System.currentTimeMillis()
     val folderReadable = isSupported()
     val searchable = NoticeVideoMatch.canSearchVideos(folderReadable, videoAccess(context))
     for (notice in notices) {
-      val status = if (notice.id in savedIds) {
+      val complete = (savedCounts[notice.id] ?: 0) >= notice.slots.coerceAtLeast(1)
+      val status = if (complete) {
         AudioAttachmentDiagnostics.SAVED
       } else {
         NoticeVideoMatch.reason(searchable, folderReadable, now, notice.receivedAt)
@@ -353,7 +362,7 @@ internal object WhatsAppAudioPreserver {
       if (updated != null) {
         OtherSideNotificationCaptureModule.getInstance()?.emitNotification(updated)
       }
-      if (notice.id in savedIds) {
+      if (complete) {
         synchronized(lock) { pendingNoticeVideos.removeAll { it.id == notice.id } }
       }
     }
@@ -370,7 +379,7 @@ internal object WhatsAppAudioPreserver {
     }
     val assigned = NoticeVideoMatch.assign(notices, candidates, afterMs)
     return assigned.mapNotNull { (notice, candidate) ->
-      preserveNoticeVideo(context, File(candidate.path), notice.receivedAt)
+      preserveNoticeVideo(context, File(candidate.path), notice)
     }
   }
 
@@ -385,15 +394,15 @@ internal object WhatsAppAudioPreserver {
       val root = File(base, relative)
       if (!root.isDirectory || root.list() == null) continue
       val sample = root.absolutePath + "/clip.mp4"
-      if (notices.none { NoticeVideoMatch.accepts(it.packageName, sample) }) continue
+      if (!sample.lowercase(Locale.ROOT).contains("whatsapp video")) continue
+      if (notices.none { packageOf(sample) == NoticeVideoMatch.accountOf(it.packageName) }) continue
       runCatching {
         root.walkTopDown()
           .filter { file ->
             file.isFile &&
               isVideo(file.name) &&
               file.length() > 0L &&
-              file.lastModified() in start..end &&
-              originOf(file.absolutePath) != PreservedAudio.ORIGIN_SENT
+              file.lastModified() in start..end
           }
           .forEach(found::add)
       }
@@ -463,7 +472,7 @@ internal object WhatsAppAudioPreserver {
           else -> ""
         }
         if (path.isBlank() || size <= 0L) continue
-        if (notices.none { NoticeVideoMatch.accepts(it.packageName, path) }) continue
+        if (notices.none { NoticeVideoMatch.accepts(it, path) }) continue
         val stamp = NoticeVideoMatch.bestStamp(
           times,
           longArrayOf(modifiedAt, addedAt),
@@ -512,10 +521,14 @@ internal object WhatsAppAudioPreserver {
   private fun granted(context: Context, permission: String): Boolean =
     context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-  private fun preserveNoticeVideo(context: Context, file: File, noticeAt: Long): PreservedAudio? {
+  private fun preserveNoticeVideo(
+    context: Context,
+    file: File,
+    notice: NoticeVideoMatch.Notice,
+  ): PreservedAudio? {
     if (!isVideo(file.name) || !file.isFile || file.length() == 0L) return null
-    if (originOf(file.absolutePath) == PreservedAudio.ORIGIN_SENT) return null
-    if (!NoticeVideoMatch.accepts(packageOf(file.absolutePath), file.absolutePath)) return null
+    if (!NoticeVideoMatch.accepts(notice, file.absolutePath)) return null
+    val noticeAt = notice.receivedAt
     if (PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())) {
       return stampNoticeTime(context, findByPath(context, file.absolutePath, file.length()), noticeAt)
     }
@@ -532,7 +545,7 @@ internal object WhatsAppAudioPreserver {
     notice: NoticeVideoMatch.Notice,
   ): PreservedAudio? {
     val uri = hit.contentUri ?: return null
-    if (!NoticeVideoMatch.accepts(notice.packageName, hit.path)) return null
+    if (!NoticeVideoMatch.accepts(notice, hit.path)) return null
     val stream = runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull()
       ?: return null
     val incoming = IncomingAudio(
@@ -544,15 +557,17 @@ internal object WhatsAppAudioPreserver {
       kind = PreservedAudio.KIND_VIDEO,
     )
     val written = writeNotificationMedia(context, incoming, hit.displayName, stream)
-    return written.media
+    val media = written.media?.copy(origin = originOf(hit.path))
+    return stampNoticeTime(context, media, notice.receivedAt)
   }
 
   /** O cartão liga o arquivo pelo horário do aviso, mesmo se o download terminou depois. */
   private fun stampNoticeTime(context: Context, media: PreservedAudio?, noticeAt: Long): PreservedAudio? {
     if (media == null) return null
     val stamped = if (noticeAt > 0L) media.copy(originalModifiedAt = noticeAt) else media
-    if (PreservedAudioStore.find(context, stamped.id)?.originalModifiedAt == stamped.originalModifiedAt) {
-      return stamped
+    val stored = PreservedAudioStore.find(context, stamped.id)
+    if (stored?.originalModifiedAt == stamped.originalModifiedAt && stored.origin == stamped.origin) {
+      return stored
     }
     if (!PreservedAudioStore.save(context, stamped)) {
       PreservedAudioStore.delete(context, stamped.id)

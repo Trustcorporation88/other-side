@@ -86,32 +86,39 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         val id = if (kept.message == notice.message) draftId else NotificationContent.idFor(sbn.packageName, sbn.key, kept)
         val declaredVideo = savedVideo || NotificationVideo.isVideoNotice(kept.message) ||
           kept.mimeType.substringBefore(';').trim().lowercase().startsWith("video/")
-        incoming.add(
-          IncomingCapture(
-            notification = CapturedNotification(
-              id = id,
-              conversation = kept.conversation,
-              sender = kept.sender,
-              message = kept.message,
-              receivedAt = kept.receivedAt,
-              packageName = sbn.packageName,
-              isDemo = false,
-              audioStatus = when {
-                copiedAudio || savedVideo -> AudioAttachmentDiagnostics.SAVED
-                videoSave is VideoSave.Unreadable && declaredVideo -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
-                declaredVideo && videoSave != null -> AudioAttachmentDiagnostics.NOT_PROVIDED
-                notice.singleFallback || mentionsAudio ->
-                  AudioAttachmentDiagnostics.inspect(this, extras, kept.message)
-                declaredVideo -> AudioAttachmentDiagnostics.NOT_PROVIDED
-                else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
-              },
-              attachmentKind = if (declaredVideo) PreservedAudio.KIND_VIDEO else "",
-            ),
-            matchDeletionByTime = kept.matchDeletionByTime,
-          ),
+        val built = CapturedNotification(
+          id = id,
+          conversation = kept.conversation,
+          sender = kept.sender,
+          message = kept.message,
+          receivedAt = kept.receivedAt,
+          packageName = sbn.packageName,
+          isDemo = false,
+          audioStatus = when {
+            copiedAudio || savedVideo -> AudioAttachmentDiagnostics.SAVED
+            videoSave is VideoSave.Unreadable && declaredVideo -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
+            declaredVideo && videoSave != null -> AudioAttachmentDiagnostics.NOT_PROVIDED
+            notice.singleFallback || mentionsAudio ->
+              AudioAttachmentDiagnostics.inspect(this, extras, kept.message)
+            declaredVideo -> AudioAttachmentDiagnostics.NOT_PROVIDED
+            else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
+          },
+          attachmentKind = if (declaredVideo) PreservedAudio.KIND_VIDEO else "",
         )
-        if (declaredVideo && !savedVideo) {
-          missedVideos.add(NoticeVideoMatch.Notice(sbn.packageName, kept.receivedAt, id))
+        for (piece in WhatsAppSystemNotice.capturesFor(
+          sbn.packageName,
+          title,
+          built,
+          declaredVideo,
+          savedVideo,
+        )) {
+          incoming.add(
+            IncomingCapture(
+              notification = piece.notification,
+              matchDeletionByTime = piece.notification.id == id && kept.matchDeletionByTime,
+            ),
+          )
+          piece.lookup?.let(missedVideos::add)
         }
       }
       if (incoming.isEmpty()) return

@@ -40,16 +40,23 @@ internal object CapturedMessageLog {
     val keepOther = DeletedMessage.isPlaceholder(preferred.message) &&
       other.message.isNotBlank() &&
       !DeletedMessage.isPlaceholder(other.message)
-    val message = if (keepOther) other.message else preferred.message.ifBlank { other.message }
+    val message = when {
+      keepOther -> other.message
+      preferred.outgoing && other.outgoing &&
+        WhatsAppSystemNotice.videoSlots(other.message) > WhatsAppSystemNotice.videoSlots(preferred.message) ->
+        other.message
+      else -> preferred.message.ifBlank { other.message }
+    }
     val sawPlaceholder = DeletedMessage.isPlaceholder(preferred.message) ||
       DeletedMessage.isPlaceholder(other.message)
-    val audioStatus = if (
+    val moreVideos = preferred.outgoing && other.outgoing &&
+      WhatsAppSystemNotice.videoSlots(other.message) > WhatsAppSystemNotice.videoSlots(preferred.message)
+    val audioStatus = when {
+      moreVideos && preferred.audioStatus == AudioAttachmentDiagnostics.SAVED ->
+        AudioAttachmentDiagnostics.NOT_PROVIDED
       preferred.audioStatus == AudioAttachmentDiagnostics.SAVED ||
-      other.audioStatus == AudioAttachmentDiagnostics.SAVED
-    ) {
-      AudioAttachmentDiagnostics.SAVED
-    } else {
-      preferred.audioStatus
+        other.audioStatus == AudioAttachmentDiagnostics.SAVED -> AudioAttachmentDiagnostics.SAVED
+      else -> preferred.audioStatus
     }
     val attachmentKind = if (
       preferred.attachmentKind == PreservedAudio.KIND_VIDEO ||
@@ -65,6 +72,8 @@ internal object CapturedMessageLog {
       textPreserved = !DeletedMessage.isPlaceholder(message),
       audioStatus = audioStatus,
       attachmentKind = attachmentKind,
+      systemProgress = preferred.systemProgress || other.systemProgress,
+      outgoing = preferred.outgoing || other.outgoing,
     )
   }
 
