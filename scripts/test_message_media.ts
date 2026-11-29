@@ -6,6 +6,8 @@ import {
   linkMessagesToMedia,
   mediaKindOfMessage,
   mergeLinks,
+  messageMediaKind,
+  videosForMessage,
   senderLabel,
   type LinkMedia,
   type LinkMessage,
@@ -22,6 +24,7 @@ function message(id: string, text: string, minutes: number, extra: Partial<LinkM
     message: text,
     receivedAt: BASE + minutes * MIN,
     packageName: extra.packageName ?? 'com.whatsapp',
+    attachmentKind: extra.attachmentKind,
   };
 }
 
@@ -47,6 +50,14 @@ test('reconhece foto, áudio e documento pelo texto do aviso', () => {
   assert.equal(mediaKindOfMessage('Bia: 📷 Foto'), 'image');
   assert.equal(mediaKindOfMessage('bom dia, manda a foto'), null);
   assert.equal(mediaKindOfMessage('📷 Visualização única'), null);
+  assert.equal(mediaKindOfMessage('📷 Enviou 4 vídeos'), 'video');
+  assert.equal(mediaKindOfMessage('Enviou um vídeo'), 'video');
+  assert.equal(mediaKindOfMessage('🎥 Vídeo (0:12)'), 'video');
+  assert.equal(mediaKindOfMessage('Bia: 📷 Enviou 4 vídeos'), 'video');
+  assert.equal(mediaKindOfMessage('📷 Enviou 4 fotos'), 'image');
+  assert.equal(mediaKindOfMessage('bom dia, manda o vídeo'), null);
+  assert.equal(messageMediaKind('olha o jogo', 'video'), 'video');
+  assert.equal(messageMediaKind('olha o jogo'), null);
 });
 
 test('lê o nome do documento no aviso', () => {
@@ -158,6 +169,53 @@ test('nota de voz sem nome de arquivo liga pelo horário e não cruza de conta',
   assert.equal(links.mediaByMessage.get('pessoal'), 'voz');
   assert.equal(links.mediaByMessage.get('business'), 'biz');
   assert.equal(links.senderByMedia.get('voz')?.sender, 'Alexandre Corretor');
+});
+
+test('enviou 4 vídeos liga cada arquivo copiado e não cruza de conta', () => {
+  const links = linkMessagesToMedia(
+    [
+      message('grupo', '📷 Enviou 4 vídeos', 0, {
+        conversation: 'Qualidade superior (Grupo 5 do Song)',
+        sender: 'Song',
+        packageName: 'com.whatsapp.w4b',
+      }),
+    ],
+    [
+      media('v1', 'VID-20261114-WA0001.mp4', 'video', 0, { sourcePackage: 'com.whatsapp.w4b' }),
+      media('v2', 'VID-20261114-WA0002.mp4', 'video', 0.05, { sourcePackage: 'com.whatsapp.w4b' }),
+      media('v3', 'VID-20261114-WA0003.mp4', 'video', 0.1, { sourcePackage: 'com.whatsapp.w4b' }),
+      media('v4', 'video-abcd.mp4', 'video', 0.15, { sourcePackage: 'com.whatsapp.w4b' }),
+      media('pessoal', 'VID-20261114-WA0009.mp4', 'video', 0, { sourcePackage: 'com.whatsapp' }),
+      media('longe', 'VID-20261114-WA0010.mp4', 'video', 20, { sourcePackage: 'com.whatsapp.w4b' }),
+    ],
+  );
+  assert.equal(links.mediaByMessage.get('grupo'), 'v1');
+  const catalog = new Map(
+    ['v1', 'v2', 'v3', 'v4', 'pessoal', 'longe'].map((id) => [id, { kind: 'video', moment: 0 }]),
+  );
+  catalog.set('v2', { kind: 'video', moment: 1 });
+  catalog.set('v3', { kind: 'video', moment: 2 });
+  catalog.set('v4', { kind: 'video', moment: 3 });
+  assert.deepEqual(videosForMessage('grupo', links.senderByMedia, catalog), ['v1', 'v2', 'v3', 'v4']);
+  assert.equal(links.senderByMedia.has('pessoal'), false);
+  assert.equal(links.senderByMedia.has('longe'), false);
+});
+
+test('aviso só com o texto não ganha vídeo inventado', () => {
+  const links = linkMessagesToMedia(
+    [message('so-texto', '📷 Enviou 4 vídeos', 0, { packageName: 'com.whatsapp.w4b' })],
+    [media('foto', 'IMG-20261129-WA0001.jpg', 'image', 0, { sourcePackage: 'com.whatsapp.w4b' })],
+  );
+  assert.equal(links.mediaByMessage.has('so-texto'), false);
+  assert.deepEqual(videosForMessage('so-texto', links.senderByMedia, new Map()), []);
+});
+
+test('legenda com anexo de vídeo liga o arquivo copiado', () => {
+  const links = linkMessagesToMedia(
+    [message('legenda', 'olha o jogo', 0, { packageName: 'com.whatsapp', attachmentKind: 'video' })],
+    [media('clip', 'VID-20261114-WA0008.mp4', 'video', 0.1)],
+  );
+  assert.equal(links.mediaByMessage.get('legenda'), 'clip');
 });
 
 test('rótulo do remetente inclui o grupo só quando difere', () => {

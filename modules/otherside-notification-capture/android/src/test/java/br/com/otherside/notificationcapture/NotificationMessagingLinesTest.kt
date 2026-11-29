@@ -81,4 +81,49 @@ class NotificationMessagingLinesTest {
     assertFalse(NotificationAudio.shouldCopy(updated))
     assertEquals("Mensagem de voz (0:52)", updated.message)
   }
+
+  @Test
+  fun `quatro videos entram e a linha seguinte sem arquivo nao herda nem inventa`() {
+    val videos = (1..4).map { index ->
+      Bundle().apply {
+        putCharSequence("text", if (index == 4) "" else "📷 Enviou 4 vídeos")
+        putLong("time", 1_700_000_000_000L + index)
+        putCharSequence("sender", "Song")
+        putParcelable("uri", Uri.parse("content://com.whatsapp.w4b.provider.media/item/$index"))
+        putString("type", "video/mp4")
+      }
+    }
+    val captionOnly = Bundle().apply {
+      putCharSequence("text", "📷 Enviou 4 vídeos")
+      putLong("time", 1_700_000_100_000L)
+      putCharSequence("sender", "Song")
+    }
+    val parcels = Array<android.os.Parcelable>(videos.size + 1) { index ->
+      if (index < videos.size) videos[index] else captionOnly
+    }
+    val extras = Bundle().apply {
+      putParcelableArray(Notification.EXTRA_MESSAGES, parcels)
+    }
+
+    val notices = NotificationContent.parse(
+      postTime = 1_700_000_100_000L,
+      title = "Qualidade superior (Grupo 5 do Song)",
+      text = "📷 Enviou 4 vídeos",
+      bigText = "",
+      lines = emptyList(),
+      conversationTitle = "Qualidade superior (Grupo 5 do Song)",
+      messaging = NotificationContent.messagingLines(extras),
+    )
+
+    assertEquals(5, notices.size)
+    assertEquals(listOf(true, true, true, true, false), notices.map(NotificationVideo::shouldCopy))
+    assertEquals("Vídeo", notices[3].message)
+    assertEquals("content://com.whatsapp.w4b.provider.media/item/4", notices[3].dataUri)
+    assertEquals("", notices[4].dataUri)
+    assertFalse(NotificationAudio.shouldCopy(notices[0]))
+
+    val updated = notices[0].copy(dataUri = "", mimeType = "")
+    assertFalse(NotificationVideo.shouldCopy(updated))
+    assertEquals("📷 Enviou 4 vídeos", updated.message)
+  }
 }

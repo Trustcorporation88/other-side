@@ -51,11 +51,20 @@ internal object CapturedMessageLog {
     } else {
       preferred.audioStatus
     }
+    val attachmentKind = if (
+      preferred.attachmentKind == PreservedAudio.KIND_VIDEO ||
+      other.attachmentKind == PreservedAudio.KIND_VIDEO
+    ) {
+      PreservedAudio.KIND_VIDEO
+    } else {
+      preferred.attachmentKind.ifBlank { other.attachmentKind }
+    }
     return preferred.copy(
       message = message,
       deleted = preferred.deleted || other.deleted || sawPlaceholder,
       textPreserved = !DeletedMessage.isPlaceholder(message),
       audioStatus = audioStatus,
+      attachmentKind = attachmentKind,
     )
   }
 

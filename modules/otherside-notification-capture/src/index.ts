@@ -13,6 +13,8 @@ export type CapturedNotification = {
   deleted?: boolean;
   /** Falso quando o WhatsApp só entregou o aviso de mensagem apagada, sem o texto. */
   textPreserved?: boolean;
+  /** "video" quando o aviso trouxe um anexo de vídeo. */
+  attachmentKind?: string;
 };
 
 export type PreservedAudio = {

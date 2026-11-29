@@ -35,6 +35,7 @@ const TITLES: Record<string, string> = {
   image: 'Foto',
   audio: 'Áudio',
   document: 'Documento',
+  video: 'Vídeo',
 };
 
 function formatMoment(timestamp: number): string {
@@ -55,7 +56,12 @@ function formatDuration(seconds: number): string {
 
 type LoadState = 'loading' | 'ready' | 'missing';
 
-const KIND_NOUN: Record<string, string> = { image: 'A foto', audio: 'O áudio', document: 'O documento' };
+const KIND_NOUN: Record<string, string> = {
+  image: 'A foto',
+  audio: 'O áudio',
+  document: 'O documento',
+  video: 'O vídeo',
+};
 
 function failureMessage(reason: DriveFailure, detail: string, kind: string, localBroken: boolean): string {
   const noun = KIND_NOUN[kind] ?? 'O arquivo';
@@ -68,9 +74,19 @@ function failureMessage(reason: DriveFailure, detail: string, kind: string, loca
   return `${lead} O Google Drive respondeu com erro${detail ? ` (${detail})` : ''}.`;
 }
 
-function openDocument(uri: string, fileName: string): boolean {
+function videoMimeType(fileName: string): string {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'mkv') return 'video/x-matroska';
+  if (ext === 'mov') return 'video/quicktime';
+  if (ext === '3gp') return 'video/3gpp';
+  if (ext === 'm4v') return 'video/x-m4v';
+  return 'video/mp4';
+}
+
+function openWithApp(uri: string, mimeType: string): boolean {
   try {
-    return openContentUri(new File(uri).contentUri, documentMimeType(fileName));
+    return openContentUri(new File(uri).contentUri, mimeType);
   } catch {
     return false;
   }
@@ -100,7 +116,10 @@ export default function MediaScreen() {
       origin: linked.origin === 'sent' ? 'sent' : 'received',
       originalModifiedAt: linked.moment,
       preservedAt: linked.moment,
-      kind: linked.kind === 'image' || linked.kind === 'document' ? linked.kind : 'audio',
+      kind:
+        linked.kind === 'image' || linked.kind === 'document' || linked.kind === 'video'
+          ? linked.kind
+          : 'audio',
     };
   }, [id, preservedById, mediaById]);
   const sender = id ? senderByMedia.get(id) : undefined;
@@ -124,7 +143,12 @@ export default function MediaScreen() {
       if (cancelled) return;
       // Documento abre no app do Android assim que chega; depois, pelo botão.
       const openFailed =
-        item.kind === 'document' && resolution.uri ? !openDocument(resolution.uri, item.fileName) : false;
+        (item.kind === 'document' || item.kind === 'video') && resolution.uri
+          ? !openWithApp(
+              resolution.uri,
+              item.kind === 'video' ? videoMimeType(item.fileName) : documentMimeType(item.fileName),
+            )
+          : false;
       setResult({ key, resolution, openFailed });
     });
     return () => {
@@ -245,8 +269,22 @@ export default function MediaScreen() {
           />
         ) : item.kind === 'audio' ? (
           <AudioPanel uri={uri} />
+        ) : item.kind === 'video' ? (
+          <FilePanel
+            uri={uri}
+            fileName={item.fileName}
+            initialFailed={current?.openFailed ?? false}
+            label="Abrir vídeo"
+            mimeType={videoMimeType(item.fileName)}
+          />
         ) : (
-          <DocumentPanel uri={uri} fileName={item.fileName} initialFailed={current?.openFailed ?? false} />
+          <FilePanel
+            uri={uri}
+            fileName={item.fileName}
+            initialFailed={current?.openFailed ?? false}
+            label="Abrir documento"
+            mimeType={documentMimeType(item.fileName)}
+          />
         )}
       </View>
     </SafeAreaView>
@@ -302,7 +340,19 @@ function AudioPanel({ uri }: { uri: string }) {
   );
 }
 
-function DocumentPanel({ uri, fileName, initialFailed }: { uri: string; fileName: string; initialFailed: boolean }) {
+function FilePanel({
+  uri,
+  fileName,
+  initialFailed,
+  label,
+  mimeType,
+}: {
+  uri: string;
+  fileName: string;
+  initialFailed: boolean;
+  label: string;
+  mimeType: string;
+}) {
   const [failed, setFailed] = useState(initialFailed);
 
   return (
@@ -315,9 +365,9 @@ function DocumentPanel({ uri, fileName, initialFailed }: { uri: string; fileName
       )}
       <Pressable
         accessibilityRole="button"
-        onPress={() => setFailed(!openDocument(uri, fileName))}
+        onPress={() => setFailed(!openWithApp(uri, mimeType))}
         style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
-        <Text style={styles.primaryButtonText}>Abrir documento</Text>
+        <Text style={styles.primaryButtonText}>{label}</Text>
         <Text style={styles.primaryButtonText}>↗</Text>
       </Pressable>
     </View>

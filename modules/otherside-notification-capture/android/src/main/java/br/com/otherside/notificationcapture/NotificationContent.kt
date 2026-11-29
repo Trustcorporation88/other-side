@@ -22,7 +22,7 @@ internal data class ParsedNotice(
   val matchDeletionByTime: Boolean,
   /** Prévia única, quando o WhatsApp não mandou a lista de mensagens. */
   val singleFallback: Boolean,
-  /** Anexo de áudio desta linha, se o WhatsApp o colocou no aviso. */
+  /** Anexo desta linha (áudio ou vídeo), se o WhatsApp o colocou no aviso. */
   val dataUri: String = "",
   val mimeType: String = "",
 )
@@ -109,8 +109,7 @@ internal object NotificationContent {
   }
 
   internal fun lineFromBundle(bundle: Bundle): MessagingLine? {
-    val text = bundle.getCharSequence("text")?.toString()?.trim().orEmpty()
-    if (text.isEmpty()) return null
+    val rawText = bundle.getCharSequence("text")?.toString()?.trim().orEmpty()
     val time = if (bundle.containsKey("time")) bundle.getLong("time") else 0L
     val sender = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty().ifBlank {
       personName(bundle)
@@ -123,6 +122,11 @@ internal object NotificationContent {
       .ifBlank { bundle.getString("dataMimeType").orEmpty() }
       .ifBlank { nested?.getString("type").orEmpty() }
       .ifBlank { nested?.getString("dataMimeType").orEmpty() }
+    // Vídeo sem legenda vinha com o texto vazio e a linha era descartada, junto com o arquivo.
+    val text = rawText.ifEmpty {
+      if (NotificationVideo.isVideoAttachment(dataUri, mimeType)) "Vídeo" else ""
+    }
+    if (text.isEmpty()) return null
     return MessagingLine(
       text = text,
       time = time,
