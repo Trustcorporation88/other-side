@@ -11,6 +11,10 @@ internal data class MessagingLine(
   val sender: String,
   val dataUri: String = "",
   val mimeType: String = "",
+  /** Texto vazio: o aviso trouxe só o anexo. Não dá para descartar antes de ver os bytes. */
+  val uriOnly: Boolean = false,
+  /** Outros content URIs de vídeo no mesmo item (o primeiro fica em dataUri). */
+  val extraVideoUris: List<Pair<String, String>> = emptyList(),
 )
 
 internal data class ParsedNotice(
@@ -25,6 +29,8 @@ internal data class ParsedNotice(
   /** Anexo desta linha (áudio ou vídeo), se o WhatsApp o colocou no aviso. */
   val dataUri: String = "",
   val mimeType: String = "",
+  val uriOnly: Boolean = false,
+  val extraVideoUris: List<Pair<String, String>> = emptyList(),
 )
 
 /**
@@ -45,7 +51,8 @@ internal object NotificationContent {
     val conversation = conversationTitle.trim().ifBlank { trimmedTitle }
     val fromMessaging = messaging.mapNotNull { line ->
       val body = line.text.trim()
-      if (body.isEmpty() || conversation.isBlank()) return@mapNotNull null
+      if (conversation.isBlank()) return@mapNotNull null
+      if (body.isEmpty() && !line.uriOnly) return@mapNotNull null
       val sender = line.sender.trim().ifBlank { trimmedTitle }.ifBlank { conversation }
       if (sender.isBlank()) return@mapNotNull null
       val timed = line.time > 0L
@@ -58,6 +65,8 @@ internal object NotificationContent {
         singleFallback = false,
         dataUri = line.dataUri,
         mimeType = line.mimeType,
+        uriOnly = line.uriOnly,
+        extraVideoUris = line.extraVideoUris,
       )
     }
     if (fromMessaging.isNotEmpty()) return fromMessaging
@@ -100,16 +109,37 @@ internal object NotificationContent {
     }
   }
 
-  fun messagingLines(extras: Bundle): List<MessagingLine> {
-    val parcels = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
-    return parcels.mapNotNull { parcel ->
-      val bundle = parcel as? Bundle ?: return@mapNotNull null
-      lineFromBundle(bundle)
+  fun messagingLines(extras: Bundle): List<MessagingLine> =
+    messageBundles(extras, Notification.EXTRA_MESSAGES).mapNotNull { lineFromBundle(it) }
+
+  private fun messageBundles(extras: Bundle, key: String): List<Bundle> {
+    val typed = if (Build.VERSION.SDK_INT >= 33) {
+      runCatching { extras.getParcelableArray(key, android.os.Parcelable::class.java) }.getOrNull()
+    } else {
+      null
     }
+    @Suppress("DEPRECATION")
+    val parcels = if (typed != null && typed.isNotEmpty()) typed else extras.getParcelableArray(key)
+    return parcels?.mapNotNull { it as? Bundle }.orEmpty()
   }
 
+  private val skipUriKeys = setOf(
+    "extras",
+    "sender_person",
+    "person",
+    "text",
+    "sender",
+    "time",
+    "type",
+    "dataMimeType",
+    "mime",
+    "mimeType",
+    "uri",
+    "dataUri",
+  )
+
   internal fun lineFromBundle(bundle: Bundle): MessagingLine? {
-    val rawText = bundle.getCharSequence("text")?.toString()?.trim().orEmpty()
+    val rawText = bundle.getCharSequence("text")?.toString()?.replace("\uFFFC", "")?.trim().orEmpty()
     val time = if (bundle.containsKey("time")) bundle.getLong("time") else 0L
     val sender = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty().ifBlank {
       personName(bundle)
@@ -118,25 +148,49 @@ internal object NotificationContent {
     val dataUri = readUri(bundle, "uri").ifBlank { readUri(bundle, "dataUri") }
       .ifBlank { nested?.let { readUri(it, "uri") }.orEmpty() }
       .ifBlank { nested?.let { readUri(it, "dataUri") }.orEmpty() }
-    val mimeType = bundle.getString("type").orEmpty()
-      .ifBlank { bundle.getString("dataMimeType").orEmpty() }
-      .ifBlank { nested?.getString("type").orEmpty() }
-      .ifBlank { nested?.getString("dataMimeType").orEmpty() }
-    // Vídeo sem legenda vinha com o texto vazio e a linha era descartada, junto com o arquivo.
-    val text = rawText.ifEmpty {
-      if (NotificationVideo.isVideoAttachment(dataUri, mimeType)) "Vídeo" else ""
+    val mimeType = readMime(bundle).ifBlank { nested?.let { readMime(it) }.orEmpty() }
+    val extraVideoUris = extraVideoUris(bundle, dataUri) + extraVideoUris(nested, dataUri)
+    // Sem texto, a linha só existe por causa do anexo. Foto com URI segue o fluxo da foto;
+    // vídeo sem legenda não pode sumir antes da cópia.
+    val declaredVideo = NotificationVideo.isVideoAttachment(dataUri, mimeType) ||
+      extraVideoUris.any { (uri, mime) -> NotificationVideo.isVideoAttachment(uri, mime) }
+    val uriOnly = rawText.isEmpty() && (dataUri.isNotBlank() || extraVideoUris.isNotEmpty())
+    val text = when {
+      rawText.isNotEmpty() -> rawText
+      declaredVideo -> "Vídeo"
+      else -> ""
     }
-    if (text.isEmpty()) return null
+    if (text.isEmpty() && !uriOnly) return null
     return MessagingLine(
       text = text,
       time = time,
       sender = sender,
       dataUri = dataUri,
       mimeType = mimeType,
+      uriOnly = uriOnly && text.isEmpty(),
+      extraVideoUris = extraVideoUris,
     )
   }
 
+  private fun readMime(bundle: Bundle): String {
+    val keys = listOf("type", "dataMimeType", "mime", "mimeType")
+    for (key in keys) {
+      val value = bundle.getString(key)?.trim().orEmpty().ifBlank {
+        bundle.getCharSequence(key)?.toString()?.trim().orEmpty()
+      }
+      if (value.isNotEmpty()) return value
+    }
+    return ""
+  }
+
   private fun readUri(bundle: Bundle, key: String): String {
+    val typed = if (Build.VERSION.SDK_INT >= 33) {
+      bundle.getParcelable(key, android.net.Uri::class.java)
+    } else {
+      @Suppress("DEPRECATION")
+      bundle.getParcelable<android.net.Uri>(key)
+    }
+    if (typed != null && typed != android.net.Uri.EMPTY) return typed.toString().trim()
     val value = bundle.get(key) ?: return ""
     return when (value) {
       is android.net.Uri -> value.toString()
@@ -144,6 +198,39 @@ internal object NotificationContent {
       else -> ""
     }.trim()
   }
+
+  /**
+   * Vídeo que o WhatsApp deixou no histórico do mesmo item, no mesmo horário.
+   * Um vídeo antigo, de outra mensagem, não vira arquivo desta.
+   */
+  fun videoUriFromHistory(extras: Bundle, notice: ParsedNotice): Pair<String, String>? {
+    if (notice.dataUri.isNotBlank()) return null
+    if (!notice.uriOnly && !NotificationVideo.isVideoNotice(notice.message)) return null
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+    for (bundle in messageBundles(extras, Notification.EXTRA_HISTORIC_MESSAGES)) {
+      val line = lineFromBundle(bundle) ?: continue
+      if (line.dataUri.isBlank()) continue
+      if (line.time <= 0L || line.time != notice.receivedAt) continue
+      return line.dataUri to line.mimeType
+    }
+    return null
+  }
+
+  private fun extraVideoUris(bundle: Bundle?, primary: String): List<Pair<String, String>> {
+    if (bundle == null) return emptyList()
+    val found = ArrayList<Pair<String, String>>()
+    for (key in bundle.keySet()) {
+      if (key in skipUriKeys) continue
+      val uri = readUri(bundle, key)
+      if (!uri.startsWith("content:") && !uri.startsWith("file:")) continue
+      if (uri == primary) continue
+      found.add(uri to readMime(bundle))
+    }
+    return found.distinctBy { it.first }
+  }
+
+  private fun leaf(uri: String): String =
+    uri.substringBefore('?').substringAfterLast('/').substringAfterLast(':')
 
   private fun personName(bundle: Bundle): String {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return ""

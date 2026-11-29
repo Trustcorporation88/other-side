@@ -126,4 +126,95 @@ class NotificationMessagingLinesTest {
     assertFalse(NotificationVideo.shouldCopy(updated))
     assertEquals("📷 Enviou 4 vídeos", updated.message)
   }
+
+  @Test
+  fun `uri sem tipo e miniatura jpeg nao somem antes de ler os bytes`() {
+    val blank = Bundle().apply {
+      putCharSequence("text", "\uFFFC")
+      putLong("time", 1_700_000_000_000L)
+      putCharSequence("sender", "Ana")
+      putParcelable("uri", Uri.parse("content://com.whatsapp.provider.media/item/52"))
+    }
+    val thumb = Bundle().apply {
+      putCharSequence("text", "")
+      putLong("time", 1_700_000_000_100L)
+      putCharSequence("sender", "Ana")
+      putParcelable("uri", Uri.parse("content://com.whatsapp.provider.media/item/53"))
+      putCharSequence("type", "image/jpeg")
+    }
+    val second = Bundle().apply {
+      putCharSequence("text", "Enviou um vídeo")
+      putLong("time", 1_700_000_000_200L)
+      putCharSequence("sender", "Ana")
+      putParcelable("uri", Uri.parse("content://com.whatsapp.provider.media/item/54"))
+      putString("type", "image/jpeg")
+      putParcelable("media", Uri.parse("content://com.whatsapp.provider.media/item/55"))
+    }
+    val extras = Bundle().apply {
+      putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<android.os.Parcelable>(blank, thumb, second))
+    }
+
+    val notices = NotificationContent.parse(
+      postTime = 1_700_000_000_200L,
+      title = "Ana",
+      text = "Enviou um vídeo",
+      bigText = "",
+      lines = emptyList(),
+      conversationTitle = "Ana",
+      messaging = NotificationContent.messagingLines(extras),
+    )
+
+    assertEquals(3, notices.size)
+    assertEquals("", notices[0].message)
+    assertTrue(notices[0].uriOnly)
+    assertEquals("content://com.whatsapp.provider.media/item/52", notices[0].dataUri)
+    assertEquals("", notices[0].mimeType)
+    assertEquals("", notices[1].message)
+    assertEquals("image/jpeg", notices[1].mimeType)
+    assertFalse(NotificationVideo.shouldCopy(notices[1]))
+    assertEquals("Enviou um vídeo", notices[2].message)
+    assertEquals("content://com.whatsapp.provider.media/item/55", notices[2].extraVideoUris.single().first)
+  }
+
+  @Test
+  fun `historico so empresta o video da mesma mensagem`() {
+    val visible = Bundle().apply {
+      putCharSequence("text", "Enviou um vídeo")
+      putLong("time", 5_000L)
+      putCharSequence("sender", "Ana")
+    }
+    val same = Bundle().apply {
+      putCharSequence("text", "Enviou um vídeo")
+      putLong("time", 5_000L)
+      putCharSequence("sender", "Ana")
+      putParcelable("uri", Uri.parse("content://com.whatsapp.w4b.provider.media/item/8"))
+      putString("type", "video/mp4")
+    }
+    val other = Bundle().apply {
+      putCharSequence("text", "Enviou um vídeo")
+      putLong("time", 1_000L)
+      putCharSequence("sender", "Ana")
+      putParcelable("uri", Uri.parse("content://com.whatsapp.w4b.provider.media/item/1"))
+      putString("type", "video/mp4")
+    }
+    val extras = Bundle().apply {
+      putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf<android.os.Parcelable>(visible))
+      putParcelableArray(Notification.EXTRA_HISTORIC_MESSAGES, arrayOf<android.os.Parcelable>(other, same))
+    }
+    val notice = NotificationContent.parse(
+      postTime = 5_000L,
+      title = "Ana",
+      text = "Enviou um vídeo",
+      bigText = "",
+      lines = emptyList(),
+      conversationTitle = "Ana",
+      messaging = NotificationContent.messagingLines(extras),
+    ).single()
+
+    assertEquals("", notice.dataUri)
+    val matched = NotificationContent.videoUriFromHistory(extras, notice)
+    assertEquals("content://com.whatsapp.w4b.provider.media/item/8", matched?.first)
+    val unrelated = notice.copy(message = "bom dia", receivedAt = 9_000L)
+    assertEquals(null, NotificationContent.videoUriFromHistory(extras, unrelated))
+  }
 }

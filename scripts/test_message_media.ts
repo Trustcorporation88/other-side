@@ -53,11 +53,17 @@ test('reconhece foto, áudio e documento pelo texto do aviso', () => {
   assert.equal(mediaKindOfMessage('📷 Enviou 4 vídeos'), 'video');
   assert.equal(mediaKindOfMessage('Enviou um vídeo'), 'video');
   assert.equal(mediaKindOfMessage('🎥 Vídeo (0:12)'), 'video');
+  assert.equal(mediaKindOfMessage('Vídeo • 0:12'), 'video');
+  assert.equal(mediaKindOfMessage('Vídeo (1:02:03)'), 'video');
+  assert.equal(mediaKindOfMessage('📷 Vídeo'), 'video');
   assert.equal(mediaKindOfMessage('Bia: 📷 Enviou 4 vídeos'), 'video');
   assert.equal(mediaKindOfMessage('📷 Enviou 4 fotos'), 'image');
   assert.equal(mediaKindOfMessage('bom dia, manda o vídeo'), null);
+  assert.equal(mediaKindOfMessage('vídeo omitido'), null);
   assert.equal(messageMediaKind('olha o jogo', 'video'), 'video');
   assert.equal(messageMediaKind('olha o jogo'), null);
+  assert.equal(messageMediaKind('📷 Foto', 'video'), 'video');
+  assert.equal(messageMediaKind('📷 Foto'), 'image');
 });
 
 test('lê o nome do documento no aviso', () => {

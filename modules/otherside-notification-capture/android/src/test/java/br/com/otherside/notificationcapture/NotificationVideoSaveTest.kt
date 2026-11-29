@@ -1,5 +1,10 @@
 package br.com.otherside.notificationcapture
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -7,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -121,5 +127,95 @@ class NotificationVideoSaveTest {
     assertEquals(5, all.count { it.kind == PreservedAudio.KIND_VIDEO })
     assertTrue(olderFile.isFile)
     assertEquals(4, olderFile.length())
+  }
+
+  @Test
+  fun `jpeg nao vira video e bytes ftyp com mime de foto sao copiados`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(24)
+    val mp4 = byteArrayOf(0, 0, 0, 0x20) + "ftypisom".toByteArray() + ByteArray(16)
+    assertNull(video(context, "content://com.whatsapp/item/jpeg", "image/jpeg", "thumb", jpeg))
+    assertNull(video(context, "content://com.whatsapp/item/falso", "video/mp4", "falso", jpeg))
+    assertEquals(0, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
+
+    val fromThumb = video(context, "content://com.whatsapp.provider.media/item/52", "image/jpeg", "real", mp4)
+    val fromBlank = video(context, "content://com.whatsapp.w4b.provider.media/item/53", "", "outro", mp4)
+    assertEquals(PreservedAudio.KIND_VIDEO, fromThumb?.kind)
+    assertEquals("com.whatsapp", fromThumb?.sourcePackage)
+    assertEquals(PreservedAudio.KIND_VIDEO, fromBlank?.kind)
+    assertEquals("com.whatsapp.w4b", fromBlank?.sourcePackage)
+    assertEquals(mp4.size.toLong(), File(fromThumb!!.localPath).length())
+    assertEquals(2, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
+  }
+
+  @Test
+  fun `dois uris do mesmo aviso gravam so o que e video`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    Robolectric.buildContentProvider(FdVideoProvider::class.java).create("com.whatsapp.provider.media")
+    val notice = ParsedNotice(
+      conversation = "Ana",
+      sender = "Ana",
+      message = "Enviou um vídeo",
+      receivedAt = 1_700_000_000_000L,
+      matchDeletionByTime = true,
+      singleFallback = false,
+      dataUri = "content://com.whatsapp.provider.media/item/thumb",
+      mimeType = "image/jpeg",
+      extraVideoUris = listOf("content://com.whatsapp.provider.media/item/52" to ""),
+    )
+    val saved = WhatsAppAudioPreserver.saveNotificationVideos(context, "com.whatsapp", "dois", notice)
+    assertTrue(saved is VideoSave.Saved)
+    val media = (saved as VideoSave.Saved).media
+    assertEquals(PreservedAudio.KIND_VIDEO, media.kind)
+    assertTrue(File(media.localPath).length() > 8L)
+    assertEquals(1, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
+  }
+
+  private fun video(
+    context: android.content.Context,
+    uri: String,
+    mime: String,
+    messageId: String,
+    bytes: ByteArray,
+  ): PreservedAudio? = WhatsAppAudioPreserver.writeNotificationAudio(
+    context,
+    IncomingAudio(
+      uri = uri,
+      mimeType = mime,
+      packageName = if (uri.contains("w4b")) "com.whatsapp.w4b" else "com.whatsapp",
+      receivedAt = 1_700_000_000_000L,
+      messageId = messageId,
+      kind = PreservedAudio.KIND_VIDEO,
+    ),
+    displayName = null,
+    input = ByteArrayInputStream(bytes),
+  )
+}
+
+/** O stream comum não abre; o vídeo só existe em openFile. */
+class FdVideoProvider : ContentProvider() {
+  override fun onCreate(): Boolean = true
+
+  override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+
+  override fun getType(uri: Uri): String? = if (uri.lastPathSegment == "thumb") "image/jpeg" else "video/mp4"
+
+  override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+
+  override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+
+  override fun openAssetFile(uri: Uri, mode: String): android.content.res.AssetFileDescriptor? = null
+
+  override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+    val video = uri.lastPathSegment != "thumb"
+    val file = File(context!!.cacheDir, if (video) "clip.mp4" else "thumb.jpg")
+    val mp4 = byteArrayOf(0, 0, 0, 0x20) + "ftypisom".toByteArray() + ByteArray(16)
+    val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(24)
+    file.writeBytes(if (video) mp4 else jpeg)
+    return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
   }
 }
