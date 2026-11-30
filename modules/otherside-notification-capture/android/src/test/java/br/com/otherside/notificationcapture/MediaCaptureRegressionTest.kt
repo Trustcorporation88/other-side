@@ -200,6 +200,8 @@ class MediaCaptureRegressionTest {
       sender = "Luiz Gianelli",
       message = "Luiz Gianelli: 📄 Boleto 11_2026.pdf",
       receivedAt = 1_700_000_000_000L,
+      matchDeletionByTime = true,
+      singleFallback = false,
       dataUri = "content://com.whatsapp.provider.media/item/doc1",
       mimeType = "application/pdf",
     )

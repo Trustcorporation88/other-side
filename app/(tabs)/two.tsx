@@ -185,7 +185,7 @@ function DriveBackupCard({ drive }: { drive: ReturnType<typeof useDriveBackup> }
           : connected
             ? syncing && progress
               ? `Enviando para o seu Drive… ${progress.done} de ${progress.total}.`
-              : `Áudios, fotos, documentos, vídeos e mensagens vão para a pasta "OtherSide" no seu Drive. Vídeo do WhatsApp sobe direto, sem cópia extra no app, e espera Wi-Fi. ${uploaded} no Drive · ${pending} pendente${pending === 1 ? '' : 's'}.`
+              : `Áudios, fotos, documentos e mensagens vão para a pasta "OtherSide" no seu Drive. ${uploaded} no Drive · ${pending} pendente${pending === 1 ? '' : 's'}.`
             : 'Conecte sua conta do Google para guardar os áudios, fotos e mensagens no seu próprio Drive (pasta "OtherSide"). Só o app acessa esses arquivos.'}
       </Text>
 
@@ -447,7 +447,7 @@ function GalleryBackupCard({ drive }: { drive: ReturnType<typeof useDriveBackup>
         </View>
       </View>
       <Text style={styles.cardDescription}>
-        Fotos e vídeos da câmera vão para OtherSide/Galeria/AAAA-MM, no mês em que foram feitos — separados do WhatsApp (que fica em OtherSide/WhatsApp/AAAA-MM). Fotos novas sobem sozinhas. O que já está no Drive, com o mesmo nome e tamanho, não é enviado de novo.
+        Fotos e vídeos da câmera vão para OtherSide/Galeria/AAAA-MM. Áudios, fotos e documentos do WhatsApp ficam em OtherSide/WhatsApp/AAAA-MM. Vídeos baixados no WhatsApp/Business sobem em segundo plano para OtherSide/Vídeos (sem cópia no app). O que já está no Drive, com o mesmo nome e tamanho, não é enviado de novo.
       </Text>
 
       <SettingToggle
@@ -468,7 +468,7 @@ function GalleryBackupCard({ drive }: { drive: ReturnType<typeof useDriveBackup>
       <SettingToggle
         label="Galeria e vídeos do WhatsApp só no Wi-Fi"
         value={settings.wifiOnly}
-        disabled={!available || !settings.galleryEnabled}
+        disabled={!available}
         onChange={setWifiOnly}
       />
       <SettingToggle
@@ -549,16 +549,16 @@ function LimitItem({ text }: { text: string }) {
 
 function MediaPermissionsCard({ nativeAvailable }: { nativeAvailable: boolean }) {
   const [allFiles, setAllFiles] = useState(false);
-  const [videoAccess, setVideoAccess] = useState<VideoAccessStatus>('none');
+  const [photoAccess, setPhotoAccess] = useState<VideoAccessStatus>('none');
 
   const refreshPermissions = useCallback(() => {
     if (!nativeAvailable) {
       setAllFiles(false);
-      setVideoAccess('none');
+      setPhotoAccess('none');
       return;
     }
     setAllFiles(hasAllFilesAccess());
-    setVideoAccess(getVideoAccessStatus());
+    setPhotoAccess(getVideoAccessStatus());
   }, [nativeAvailable]);
 
   useFocusEffect(
@@ -575,20 +575,20 @@ function MediaPermissionsCard({ nativeAvailable }: { nativeAvailable: boolean })
     return () => sub.remove();
   }, [refreshPermissions]);
 
-  const ready = allFiles && videoAccess === 'full';
+  const ready = allFiles && photoAccess === 'full';
   const subtitle = !nativeAvailable
     ? 'APK Android necessário'
     : ready
-      ? 'Arquivos, fotos, áudios e vídeos liberados'
+      ? 'Arquivos, fotos e áudios liberados'
       : !allFiles
         ? 'Falta “Acesso a todos os arquivos”'
-        : videoAccess === 'partial'
-          ? 'Fotos e vídeos em acesso parcial — mude para Permitir tudo'
-          : 'Falta permissão de fotos e vídeos';
+        : photoAccess === 'partial'
+          ? 'Fotos em acesso parcial — mude para Permitir tudo'
+          : 'Falta permissão de fotos';
 
-  async function handleVideoAccess() {
+  async function handlePhotoAccess() {
     if (!nativeAvailable) return;
-    if (videoAccess === 'partial') {
+    if (photoAccess === 'partial') {
       openAppSettings();
     } else {
       await requestGalleryAccess();
@@ -604,15 +604,15 @@ function MediaPermissionsCard({ nativeAvailable }: { nativeAvailable: boolean })
           <View style={styles.cardIconDot} />
         </View>
         <View style={styles.cardHeaderCopy}>
-          <Text style={styles.cardTitle}>Acesso a fotos, áudios e vídeos</Text>
+          <Text style={styles.cardTitle}>Acesso a fotos, áudios e documentos</Text>
           <Text style={[styles.cardSubtitle, ready && styles.cardSubtitleActive]}>{subtitle}</Text>
         </View>
         <View style={[styles.warningDot, ready && styles.activeDot]} />
       </View>
       <Text style={styles.cardDescription}>
-        Fotos e áudios que vêm no aviso são copiados na hora. Para notas de voz, documentos e vídeos
-        nas pastas do WhatsApp (e o botão de abrir nos cartões), o Android pede “Acesso a todos os
-        arquivos” e “Permitir tudo” em Fotos e vídeos — não escolha só algumas fotos.
+        Fotos e áudios que vêm no aviso são copiados na hora. Para notas de voz e documentos nas
+        pastas do WhatsApp (e o botão de abrir nos cartões), o Android pede “Acesso a todos os
+        arquivos” e “Permitir tudo” em Fotos — não escolha só algumas fotos.
       </Text>
       {nativeAvailable && !allFiles && (
         <Pressable
@@ -626,13 +626,13 @@ function MediaPermissionsCard({ nativeAvailable }: { nativeAvailable: boolean })
           <Text style={styles.secondaryButtonArrow}>↗</Text>
         </Pressable>
       )}
-      {nativeAvailable && videoAccess !== 'full' && (
+      {nativeAvailable && photoAccess !== 'full' && (
         <Pressable
           accessibilityRole="button"
-          onPress={() => void handleVideoAccess()}
+          onPress={() => void handlePhotoAccess()}
           style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
           <Text style={styles.secondaryButtonText}>
-            {videoAccess === 'partial' ? 'Abrir permissões (escolher Permitir tudo)' : 'Permitir fotos e vídeos'}
+            {photoAccess === 'partial' ? 'Abrir permissões (escolher Permitir tudo)' : 'Permitir fotos'}
           </Text>
           <Text style={styles.secondaryButtonArrow}>↗</Text>
         </Pressable>

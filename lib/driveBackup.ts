@@ -44,6 +44,14 @@ import {
   shouldMoveIntoMonthFolder,
   type RemoteFile,
 } from './uploadIdentity';
+import {
+  driveUploadDestination,
+  MAX_WHATSAPP_VIDEOS_PER_SYNC,
+  WHATSAPP_VIDEOS_DRIVE_FOLDER,
+  whatsappVideoUploadAllowed,
+} from './videoDriveUpload';
+
+export { MAX_WHATSAPP_VIDEOS_PER_SYNC, WHATSAPP_VIDEOS_DRIVE_FOLDER } from './videoDriveUpload';
 
 // Registro local do que já subiu: id do item -> id do arquivo no Drive.
 // Também guarda chaves `ns:nome:tamanho`, estáveis quando o arquivo é regravado.
@@ -53,6 +61,7 @@ const LOCK_NAME = 'drive-sync.lock';
 const MESSAGES_KEY = 'mensagens';
 // Pastas de topo separadas no Drive: WhatsApp e galeria da câmera nunca se misturam.
 //   OtherSide/WhatsApp/AAAA-MM   e   OtherSide/Galeria/AAAA-MM
+// Vídeos do WhatsApp sobem diretos (sem cópia no app) para OtherSide/Vídeos.
 const WHATSAPP_FOLDER = 'WhatsApp';
 const GALLERY_FOLDER = 'Galeria';
 // Quantas fotos recentes da câmera ficam no celular quando o usuário liga "liberar espaço".
@@ -260,6 +269,7 @@ export async function syncNow(
 
     let whatsappBaseId = pickChildFolder(rootFolderId, WHATSAPP_FOLDER);
     let galleryBaseId = pickChildFolder(rootFolderId, GALLERY_FOLDER);
+    let videosBaseId = pickChildFolder(rootFolderId, WHATSAPP_VIDEOS_DRIVE_FOLDER);
 
     async function ensureWhatsappBase(): Promise<string | null> {
       if (whatsappBaseId) return whatsappBaseId;
@@ -272,6 +282,12 @@ export async function syncNow(
       const created = await ensureSubFolder(driveToken, rootFolderId, GALLERY_FOLDER);
       if (created) galleryBaseId = created;
       return galleryBaseId;
+    }
+    async function ensureVideosBase(): Promise<string | null> {
+      if (videosBaseId) return videosBaseId;
+      const created = await ensureSubFolder(driveToken, rootFolderId, WHATSAPP_VIDEOS_DRIVE_FOLDER);
+      if (created) videosBaseId = created;
+      return videosBaseId;
     }
 
     // Pastas de mês (AAAA-MM) já existentes dentro de uma base. Nomes repetidos: fica a mais cheia.
@@ -451,21 +467,24 @@ export async function syncNow(
     const mediaItems = await collectMediaItems();
     const gallery = await collectGalleryItems();
     const gallerySkipped = gallery.skipped;
-    const settings = readBackupSettings();
-    const skipWhatsAppVideo = settings.wifiOnly && !isOnWifi();
-
+    // Vídeos: só Drive (OtherSide/Vídeos), sem cartão/cópia no app. Depois do restante leve.
     const videos = mediaItems.filter((item) => item.video);
     const otherMedia = mediaItems.filter((item) => !item.video);
     const ordered =
       options?.focus === 'gallery'
-        ? [...gallery.items, ...videos, ...otherMedia]
-        : [...videos, ...otherMedia, ...gallery.items];
+        ? [...gallery.items, ...otherMedia, ...videos]
+        : options?.focus === 'whatsapp-video'
+          ? [...videos, ...otherMedia, ...gallery.items]
+          : [...otherMedia, ...videos, ...gallery.items];
     const galleryLimit = options?.galleryLimit ?? (maxUploads ? maxUploads : DEFAULT_GALLERY_LIMIT);
 
     let uploaded = 0;
     let failed = 0;
     const pendingItems = ordered.filter((item) => !isAlreadyUploaded(record, byNameSize, byId, item, listed.complete));
+    const settings = readBackupSettings();
+    const allowWhatsAppVideos = whatsappVideoUploadAllowed(settings.wifiOnly, isOnWifi());
     let galleryKept = 0;
+    let videosKept = 0;
     const work = pendingItems.filter((item) => {
       if (item.photos) {
         if (gallerySkipped) return false;
@@ -473,15 +492,24 @@ export async function syncNow(
         galleryKept += 1;
         return true;
       }
-      if (item.video && skipWhatsAppVideo) return false;
+      if (item.video) {
+        if (!allowWhatsAppVideos) return false;
+        if (videosKept >= MAX_WHATSAPP_VIDEOS_PER_SYNC) return false;
+        videosKept += 1;
+        return true;
+      }
       return true;
     });
 
     for (const item of work) {
       touchLock();
-      const targetId = item.photos
-        ? await galleryFolderForKey(item.monthKey)
-        : await monthFolderForKey(item.monthKey);
+      const destination = driveUploadDestination(item);
+      const targetId =
+        destination === 'gallery-month'
+          ? await galleryFolderForKey(item.monthKey)
+          : destination === 'videos'
+            ? await ensureVideosBase()
+            : await monthFolderForKey(item.monthKey);
       const existing = findExistingUpload(byNameSize, item.fileName, item.sizeBytes, targetId ?? undefined);
       if (existing) {
         rememberUpload(record, item, existing.id);
@@ -500,6 +528,8 @@ export async function syncNow(
         folderId: targetId ?? folderId,
         appId: item.id,
         modifiedTime,
+        // MP4 grandes: sessão resumable do Drive (falha → próxima rodada tenta de novo).
+        resumable: item.video,
       });
       if (driveId) {
         rememberUpload(record, item, driveId);
@@ -848,7 +878,8 @@ function evictOldLocalFiles(record: Record<string, string>): void {
  * Libera espaço: mantém só as fotos mais recentes da câmera no celular e apaga as mais antigas
  * que JÁ estão confirmadas no Drive. Regras de segurança (nada some do aparelho por acidente):
  *  - precisa estar ligado de propósito nos Ajustes (desligado por padrão);
- *  - só fotos da câmera (source "camera"); vídeo nunca entra (nem vai pro Drive);
+ *  - só fotos da câmera (source "camera"); vídeo da câmera não entra aqui
+ *    (vídeos do WhatsApp sobem para OtherSide/Vídeos sem apagar o original);
  *  - mantém as KEEP_RECENT_PHOTOS mais recentes, sempre;
  *  - só apaga o que aparece na listagem atual do Drive, dentro de uma pasta Galeria/AAAA-MM,
  *    com o mesmo nome e tamanho — nunca só pelo registro local.

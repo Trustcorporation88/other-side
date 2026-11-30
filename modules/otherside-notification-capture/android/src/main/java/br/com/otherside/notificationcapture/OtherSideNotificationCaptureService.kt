@@ -76,8 +76,12 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         val mentionsAudio = AudioAttachmentDiagnostics.mentionsAudio(notice.message)
         val draftId = NotificationContent.idFor(sbn.packageName, sbn.key, notice)
         val audio = NotificationAudio.incoming(sbn.packageName, draftId, notice)
-        // Áudio ganha do vídeo se os dois couberem na mesma linha. Vídeo no disco não entra aqui.
-        val videoSave = if (audio == null && (notice.dataUri.isNotBlank() || notice.extraVideoUris.isNotEmpty())) {
+        // Vídeo desligado: não copia URI nem marca attachmentKind/status de vídeo.
+        val videoSave = if (
+          WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED &&
+          audio == null &&
+          (notice.dataUri.isNotBlank() || notice.extraVideoUris.isNotEmpty())
+        ) {
           WhatsAppAudioPreserver.saveNotificationVideos(this, sbn.packageName, draftId, notice)
         } else {
           null
@@ -94,16 +98,18 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         ) ?: continue
         val id = if (kept.message == notice.message) draftId else NotificationContent.idFor(sbn.packageName, sbn.key, kept)
         val mimeLower = kept.mimeType.substringBefore(';').trim().lowercase()
-        val declaredVideo = savedVideo || NotificationVideo.isVideoNotice(kept.message) ||
-          mimeLower.startsWith("video/")
+        val looksLikeVideo = NotificationVideo.isVideoNotice(kept.message) || mimeLower.startsWith("video/")
+        val declaredVideo = WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED && (savedVideo || looksLikeVideo)
         val keptMentionsAudio = mentionsAudio || AudioAttachmentDiagnostics.mentionsAudio(kept.message)
-        val declaredAudio = !declaredVideo && (
+        // Com vídeo desligado, aviso só de vídeo fica texto puro (sem image/document por engano).
+        val skipAsPlainVideo = !WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED && looksLikeVideo
+        val declaredAudio = !declaredVideo && !skipAsPlainVideo && (
           copiedAudio || keptMentionsAudio || mimeLower.startsWith("audio/") || mimeLower == "application/ogg"
         )
-        val declaredImage = !declaredVideo && !declaredAudio && (
+        val declaredImage = !declaredVideo && !skipAsPlainVideo && !declaredAudio && (
           mimeLower.startsWith("image/") || NotificationVideo.isImageNotice(kept.message)
         )
-        val declaredDocument = !declaredVideo && !declaredAudio && !declaredImage &&
+        val declaredDocument = !declaredVideo && !skipAsPlainVideo && !declaredAudio && !declaredImage &&
           NotificationVideo.isDocumentNotice(kept.message)
         // Sempre tenta a URI do aviso (com ou sem MANAGE_EXTERNAL_STORAGE): o FileObserver
         // das pastas pode perder eventos no FUSE, e a cópia imediata leva messageId no índice.
@@ -152,6 +158,7 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
           audioStatus = when {
             copiedAudio || savedVideo || savedImage != null || savedDocument != null ->
               AudioAttachmentDiagnostics.SAVED
+            skipAsPlainVideo -> AudioAttachmentDiagnostics.NOT_APPLICABLE
             videoSave is VideoSave.Unreadable && declaredVideo -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
             declaredVideo && videoSave != null -> AudioAttachmentDiagnostics.NOT_PROVIDED
             notice.singleFallback || keptMentionsAudio ->
@@ -181,13 +188,15 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
               matchDeletionByTime = piece.notification.id == id && kept.matchDeletionByTime,
             ),
           )
-          piece.lookup?.let(missedVideos::add)
+          if (WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED) {
+            piece.lookup?.let(missedVideos::add)
+          }
         }
       }
       if (incoming.isEmpty()) return
       val saved = OtherSideNotificationStore.saveIncoming(applicationContext, incoming)
       if (needMediaScan) WhatsAppAudioPreserver.watchForIncomingMedia(applicationContext)
-      if (missedVideos.isNotEmpty()) {
+      if (WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED && missedVideos.isNotEmpty()) {
         WhatsAppAudioPreserver.watchForNoticeVideos(applicationContext, missedVideos)
       }
       if (missedDocuments.isNotEmpty()) {

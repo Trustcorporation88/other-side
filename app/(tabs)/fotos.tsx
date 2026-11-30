@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   Alert,
   Image,
@@ -28,15 +28,11 @@ const colors = {
   amber: '#F1B65B',
 };
 
-const PHOTO_AND_VIDEO = ['image', 'video'] as const;
-type MediaFilter = 'all' | 'image' | 'video';
-
 export default function FotosScreen() {
   const router = useRouter();
   const { items, supported, hasAccess, nativeAvailable, requestAccess, refresh, clearAll } =
-    usePreservedMedia(PHOTO_AND_VIDEO);
+    usePreservedMedia('image');
   const { senderByMedia } = useMessageMedia();
-  const [filter, setFilter] = useState<MediaFilter>('all');
 
   useFocusEffect(
     useCallback(() => {
@@ -48,12 +44,7 @@ export default function FotosScreen() {
     router.push({ pathname: '/media/[id]', params: { id: item.id } });
   }
 
-  const hasVideos = useMemo(() => items.some((item) => item.kind === 'video'), [items]);
-  const effectiveFilter = hasVideos ? filter : 'all';
-  const visibleItems = useMemo(
-    () => (effectiveFilter === 'all' ? items : items.filter((item) => item.kind === effectiveFilter)),
-    [items, effectiveFilter],
-  );
+  const visibleItems = items;
 
   const groups = useMemo(() => {
     const startOfDay = (ts: number) => {
@@ -93,7 +84,7 @@ export default function FotosScreen() {
   }, [visibleItems]);
 
   function confirmClear() {
-    Alert.alert('Apagar fotos e vídeos', 'Todas as cópias locais de fotos e vídeos serão removidas.', [
+    Alert.alert('Apagar fotos', 'Todas as cópias locais de fotos serão removidas.', [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Apagar tudo', style: 'destructive', onPress: () => clearAll() },
     ]);
@@ -106,7 +97,7 @@ export default function FotosScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>OTHERSIDE</Text>
-            <Text style={styles.title}>Fotos e vídeos</Text>
+            <Text style={styles.title}>Fotos</Text>
           </View>
           {items.length > 0 && (
             <Pressable
@@ -119,8 +110,8 @@ export default function FotosScreen() {
         </View>
 
         <Text style={styles.intro}>
-          Fotos e vídeos do WhatsApp são copiados para cá assim que chegam ao aparelho — mesmo que
-          sejam apagados depois na conversa.
+          Fotos do WhatsApp são copiadas para cá assim que chegam ao aparelho — mesmo que sejam
+          apagadas depois na conversa.
         </Text>
 
         {!nativeAvailable ? (
@@ -128,7 +119,7 @@ export default function FotosScreen() {
             tone="amber"
             label="APK ANDROID NECESSÁRIO"
             title="Recurso disponível apenas no APK."
-            description="A preservação de fotos e vídeos usa um módulo nativo que o Expo Go não incorpora. Instale o APK do OtherSide."
+            description="A preservação de fotos usa um módulo nativo que o Expo Go não incorpora. Instale o APK do OtherSide."
           />
         ) : !supported ? (
           <GateCard
@@ -142,7 +133,7 @@ export default function FotosScreen() {
             tone="blue"
             label="ACESSO AOS ARQUIVOS"
             title="Autorize o acesso a todos os arquivos."
-            description="As fotos e vídeos do WhatsApp ficam numa pasta protegida. Para copiá-los antes que sumam, o OtherSide precisa da permissão “Acesso a todos os arquivos”. Nada é enviado para fora do aparelho sem você conectar um backup."
+            description="As fotos do WhatsApp ficam numa pasta protegida. Para copiá-las antes que sumam, o OtherSide precisa da permissão “Acesso a todos os arquivos”. Nada é enviado para fora do aparelho sem você conectar um backup."
             actionLabel="Conceder acesso"
             onPress={requestAccess}
           />
@@ -151,10 +142,10 @@ export default function FotosScreen() {
             <View style={styles.emptyIcon}>
               <Text style={styles.emptyIconGlyph}>▢</Text>
             </View>
-            <Text style={styles.emptyTitle}>Nenhuma foto ou vídeo preservado ainda</Text>
+            <Text style={styles.emptyTitle}>Nenhuma foto preservada ainda</Text>
             <Text style={styles.emptyDescription}>
-              Quando uma foto ou vídeo chegar no WhatsApp e for baixado, a cópia aparecerá aqui,
-              pronta para ver mesmo depois de apagada.
+              Quando uma foto chegar no WhatsApp e for baixada, a cópia aparecerá aqui, pronta para
+              ver mesmo depois de apagada.
             </Text>
           </View>
         ) : (
@@ -163,33 +154,11 @@ export default function FotosScreen() {
               <GateCard
                 tone="blue"
                 label="PERMISSÃO PENDENTE"
-                title="Autorize o acesso a todos os arquivos para novas fotos e vídeos."
+                title="Autorize o acesso a todos os arquivos para novas fotos."
                 description="Os arquivos já salvos continuam aqui. Para capturar novos arquivos direto da pasta do WhatsApp, libere o acesso a todos os arquivos."
                 actionLabel="Conceder acesso"
                 onPress={requestAccess}
               />
-            )}
-            {hasVideos && (
-              <View style={styles.filterRow}>
-                {([
-                  ['all', 'Tudo'],
-                  ['image', 'Fotos'],
-                  ['video', 'Vídeos'],
-                ] as const).map(([key, label]) => {
-                  const active = effectiveFilter === key;
-                  return (
-                    <Pressable
-                      key={key}
-                      accessibilityRole="button"
-                      onPress={() => setFilter(key)}
-                      style={[styles.filterChip, active && styles.filterChipActive]}>
-                      <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                        {label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
             )}
             {groups.map((group) => (
               <View key={group.key} style={styles.dayGroup}>
@@ -197,19 +166,12 @@ export default function FotosScreen() {
                 <View style={styles.grid}>
                   {group.items.map((item) => {
                     const sender = senderByMedia.get(item.id);
-                    const isVideo = item.kind === 'video';
-                    const previewUri = isVideo ? item.thumbUri : item.thumbUri || item.uri;
+                    const previewUri = item.thumbUri || item.uri;
                     return (
                       <Pressable
                         key={item.id}
                         accessibilityRole="imagebutton"
-                        accessibilityLabel={
-                          sender
-                            ? `Abrir ${isVideo ? 'vídeo' : 'foto'} de ${sender.sender}`
-                            : isVideo
-                              ? 'Abrir vídeo'
-                              : 'Abrir foto'
-                        }
+                        accessibilityLabel={sender ? `Abrir foto de ${sender.sender}` : 'Abrir foto'}
                         onPress={() => openMedia(item)}
                         style={({ pressed }) => [styles.thumb, pressed && styles.pressed]}>
                         {previewUri ? (
@@ -220,12 +182,7 @@ export default function FotosScreen() {
                           />
                         ) : (
                           <View style={styles.videoPlaceholder}>
-                            <Text style={styles.videoPlaceholderGlyph}>▶</Text>
-                          </View>
-                        )}
-                        {isVideo && (
-                          <View style={styles.videoBadge}>
-                            <Text style={styles.videoBadgeText}>▶ VÍDEO</Text>
+                            <Text style={styles.videoPlaceholderGlyph}>▢</Text>
                           </View>
                         )}
                         {sender && (

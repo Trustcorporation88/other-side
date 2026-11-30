@@ -48,6 +48,13 @@ internal data class MediaWrite(
  * para ser lida por outro app.
  */
 internal object WhatsAppAudioPreserver {
+  /**
+   * Vídeo desligado: não copia, não busca, não varre MediaStore/pastas de vídeo.
+   * Avisos de vídeo continuam só como texto na lista de mensagens.
+   * Arquivos já salvos e o Drive não são apagados.
+   */
+  const val VIDEO_CAPTURE_ENABLED = false
+
   private const val TAG = "OtherSideAudio"
   private const val DEST_DIR = "preserved_audio"
   private const val THUMB_DIR = "preserved_thumb"
@@ -153,9 +160,11 @@ internal object WhatsAppAudioPreserver {
 
   fun start(context: Context) {
     val appContext = context.applicationContext
-    scheduleNoticeVideoRetries(appContext)
+    if (VIDEO_CAPTURE_ENABLED) {
+      scheduleNoticeVideoRetries(appContext)
+      queueStoredVideoSeek(appContext)
+    }
     scheduleNoticeDocumentRetries(appContext)
-    queueStoredVideoSeek(appContext)
     queueStoredDocumentSeek(appContext)
     // Observadores e varredura de recuperação correm sempre fora da thread de UI/JS.
     if (!scanQueued.compareAndSet(false, true)) return
@@ -217,7 +226,9 @@ internal object WhatsAppAudioPreserver {
   private fun existingRoots(): List<File> {
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return emptyList()
-    return (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + VIDEO_RELATIVE_ROOTS)
+    val relatives = CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS +
+      if (VIDEO_CAPTURE_ENABLED) VIDEO_RELATIVE_ROOTS else emptyList()
+    return relatives
       .map { File(base, it) }
       .filter { it.isDirectory }
   }
@@ -238,6 +249,7 @@ internal object WhatsAppAudioPreserver {
           .filter { it.isFile && includeInRecoveryScan(it, now) }
           .forEach { file ->
             if (isVideo(file.name)) {
+              if (!VIDEO_CAPTURE_ENABLED) return@forEach
               sawVideo = true
               // Antes só avisava o Drive: o FileObserver perdia o vídeo e a aba Fotos
               // ficava sem o filtro Vídeos. Copia os recentes (até o teto de tamanho).
@@ -326,7 +338,7 @@ internal object WhatsAppAudioPreserver {
       }
       scanMediaStoreCollection(context, audioCollection, PreservedAudio.KIND_AUDIO)
     }
-    if (canReadMediaVideo(context)) {
+    if (VIDEO_CAPTURE_ENABLED && canReadMediaVideo(context)) {
       val videoCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
       } else {
@@ -516,6 +528,7 @@ internal object WhatsAppAudioPreserver {
 
   private fun submit(context: Context, file: File) {
     if (isVideo(file.name)) {
+      if (!VIDEO_CAPTURE_ENABLED) return
       videoWorker.execute {
         if (!file.isFile || file.length() <= 0L) return@execute
         notifyVideoReady()
@@ -585,7 +598,7 @@ internal object WhatsAppAudioPreserver {
    * A lista em memória morre com o processo; a próxima abertura relê os avisos gravados.
    */
   fun watchForNoticeVideos(context: Context, notices: List<NoticeVideoMatch.Notice>) {
-    if (notices.isEmpty()) return
+    if (!VIDEO_CAPTURE_ENABLED || notices.isEmpty()) return
     val appContext = context.applicationContext
     rememberNoticeVideos(notices)
     scheduleNoticeVideoRetries(appContext)
@@ -1262,6 +1275,7 @@ internal object WhatsAppAudioPreserver {
   }
 
   private fun documentHitsFromMediaStore(context: Context, wanted: Set<String>): List<DocumentHit> {
+    if (wanted.isEmpty()) return emptyList()
     if (!canReadDocuments(context) && !isSupported()) return emptyList()
     val collections = ArrayList<Uri>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1270,7 +1284,14 @@ internal object WhatsAppAudioPreserver {
     } else {
       collections.add(MediaStore.Files.getContentUri("external"))
     }
+    // Sem filtro a varredura de Files trava o aparelho (tabela enorme). Janela + LIMIT.
+    val cutoffSec = (System.currentTimeMillis() - NoticeDocumentMatch.LATER_AFTER_MS) / 1000L
+    val selection =
+      "(${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
+    val args = arrayOf(cutoffSec.toString(), cutoffSec.toString())
+    val sort = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
     val out = ArrayList<DocumentHit>()
+    val maxRows = 400
     for (collection in collections.distinct()) {
       val projection = mutableListOf(
         MediaStore.MediaColumns._ID,
@@ -1284,8 +1305,9 @@ internal object WhatsAppAudioPreserver {
         projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
       }
       val cursor = runCatching {
-        context.contentResolver.query(collection, projection.toTypedArray(), null, null, null)
+        context.contentResolver.query(collection, projection.toTypedArray(), selection, args, sort)
       }.getOrNull() ?: continue
+      var scanned = 0
       cursor.use { rows ->
         val idCol = rows.getColumnIndex(MediaStore.MediaColumns._ID)
         val nameCol = rows.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -1295,7 +1317,8 @@ internal object WhatsAppAudioPreserver {
         val dataCol = rows.getColumnIndex(MediaStore.MediaColumns.DATA)
         val relativeCol = rows.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
         if (idCol < 0 || nameCol < 0) return@use
-        while (rows.moveToNext()) {
+        while (rows.moveToNext() && scanned < maxRows) {
+          scanned += 1
           val name = rows.getString(nameCol)?.trim().orEmpty()
           if (!isDocument(name) || !wanted.contains(NoticeDocumentMatch.normalizeName(name))) continue
           val size = if (sizeCol >= 0) rows.getLong(sizeCol) else 0L
@@ -1394,6 +1417,7 @@ internal object WhatsAppAudioPreserver {
     messageId: String,
     notice: ParsedNotice,
   ): VideoSave {
+    if (!VIDEO_CAPTURE_ENABLED) return VideoSave.None
     val uris = buildList {
       if (notice.dataUri.isNotBlank()) add(notice.dataUri to notice.mimeType)
       addAll(notice.extraVideoUris)
@@ -1845,6 +1869,8 @@ internal object WhatsAppAudioPreserver {
     if (!isSupported()) return emptyList()
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return emptyList()
+    // Pastas de vídeo entram só na enumeração (backup Drive → OtherSide/Vídeos).
+    // Cópia local / seek continuam desligados com VIDEO_CAPTURE_ENABLED = false.
     val roots = (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + VIDEO_RELATIVE_ROOTS)
       .map { File(base, it) }
       .filter { it.isDirectory }
