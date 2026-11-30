@@ -113,6 +113,42 @@ class NoticeVideoMatchTest {
   }
 
   @Test
+  fun `sem DATE_ADDED o mtime antigo do remetente nao casa — falso ainda nao baixado`() {
+    // Reproduce: arquivo já no disco, lastModified = horário de quem enviou (horas antes).
+    val senderTime = at - 5 * 60 * 60 * 1000
+    assertEquals(0L, NoticeVideoMatch.observedAt(at, longArrayOf(senderTime)))
+    assertEquals(
+      0L,
+      NoticeVideoMatch.bestStamp(longArrayOf(at), longArrayOf(senderTime), NoticeVideoMatch.BEFORE_MS, NoticeVideoMatch.LATER_AFTER_MS),
+    )
+    // Com a data de entrada (MediaStore DATE_ADDED), o mesmo arquivo casa.
+    val downloadedAt = at + 90_000
+    assertEquals(
+      downloadedAt,
+      NoticeVideoMatch.bestStamp(
+        longArrayOf(at),
+        longArrayOf(senderTime, downloadedAt),
+        NoticeVideoMatch.BEFORE_MS,
+        NoticeVideoMatch.LATER_AFTER_MS,
+      ),
+    )
+  }
+
+  @Test
+  fun `pastas Business e Sent sao aceitas — nao exige WhatsApp Business Video`() {
+    val receivedBiz =
+      "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Video/VID-1.mp4"
+    val sentBiz =
+      "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Video/Sent/VID-2.mp4"
+    val privateClip =
+      "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/Private/VID-3.mp4"
+    assertTrue(NoticeVideoMatch.accepts("com.whatsapp.w4b", receivedBiz))
+    assertTrue(NoticeVideoMatch.accepts(NoticeVideoMatch.Notice("com.whatsapp.w4b", at, "out", outgoing = true), sentBiz))
+    assertTrue(NoticeVideoMatch.accepts("com.whatsapp", privateClip))
+    assertTrue(!NoticeVideoMatch.accepts("com.whatsapp", receivedBiz))
+  }
+
+  @Test
   fun `motivo do cartao separa permissao, download e nao encontrado`() {
     assertTrue(!NoticeVideoMatch.canSearchVideos(false, NoticeVideoMatch.VideoAccess.NONE))
     assertTrue(!NoticeVideoMatch.canSearchVideos(false, NoticeVideoMatch.VideoAccess.PARTIAL))
