@@ -93,15 +93,18 @@ function writeStored(stored: StoredLinks): void {
 }
 
 function toLinkMedia(item: PreservedAudio): LinkMedia {
+  const original = item.originalModifiedAt || item.preservedAt;
+  const preserved = item.preservedAt || original;
   return {
     id: item.id,
     fileName: item.fileName,
     kind: item.kind,
-    moment: item.originalModifiedAt || item.preservedAt,
+    moment: original,
     sizeBytes: item.sizeBytes,
     sourcePackage: item.sourcePackage,
     origin: item.origin,
     messageId: item.messageId || undefined,
+    preservedAt: preserved,
   };
 }
 

@@ -232,6 +232,42 @@ class MediaCaptureRegressionTest {
   }
 
   @Test
+  fun `video live e copiado para o indice mesmo sem aviso pendente`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val video = File(context.cacheDir, "WhatsApp/Media/WhatsApp Video/VID-20261130-WA0007.mp4").apply {
+      parentFile?.mkdirs()
+      // Cabeçalho ftyp mínimo para passar a checagem de bytes de vídeo se usada.
+      writeBytes(
+        byteArrayOf(
+          0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+        ) + ByteArray(64) { 9 },
+      )
+      setLastModified(System.currentTimeMillis())
+    }
+
+    // Simula o caminho de recuperação: copyToApp via preserve do índice (write + save).
+    val incoming = IncomingAudio(
+      uri = "file://${video.absolutePath}",
+      mimeType = "video/mp4",
+      packageName = "com.whatsapp",
+      receivedAt = System.currentTimeMillis(),
+      messageId = "",
+      kind = PreservedAudio.KIND_VIDEO,
+      origin = PreservedAudio.ORIGIN_RECEIVED,
+    )
+    val saved = WhatsAppAudioPreserver.writeNotificationMedia(
+      context,
+      incoming,
+      displayName = video.name,
+      input = video.inputStream(),
+    ).media
+    assertNotNull(saved)
+    assertEquals(PreservedAudio.KIND_VIDEO, saved?.kind)
+    assertTrue(PreservedAudioStore.getAll(context).any { it.kind == PreservedAudio.KIND_VIDEO })
+  }
+
+  @Test
   fun `foto do aviso atualiza messageId mesmo quando o id do cartao muda`() {
     val context = RuntimeEnvironment.getApplication()
     PreservedAudioStore.resetForTests(context)
