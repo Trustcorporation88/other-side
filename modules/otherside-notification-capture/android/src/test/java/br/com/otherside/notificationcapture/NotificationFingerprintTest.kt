@@ -80,4 +80,53 @@ class NotificationFingerprintTest {
 
     assertEquals(morning, later)
   }
+
+  @Test
+  fun `Enviou uma foto em horarios diferentes nao colapsa apos dedup de documento`() {
+    // Regressão #54: messageForDedup não pode misturar fotos; cada horário é outro cartão.
+    val first = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "Sapato de futebol brasileiro grupo vip Grupo 1",
+      "Moira Younan (Vendedor chines)",
+      "📷 Enviou uma foto",
+      1_700_000_000_000L,
+    )
+    val later = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "Sapato de futebol brasileiro grupo vip Grupo 1",
+      "Moira Younan (Vendedor chines)",
+      "📷 Enviou uma foto",
+      1_700_000_060_000L,
+    )
+    val replay = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "Sapato de futebol brasileiro grupo vip Grupo 1",
+      "Moira Younan (Vendedor chines)",
+      "📷 Enviou uma foto",
+      1_700_000_000_000L,
+    )
+
+    assertNotEquals(first, later)
+    assertEquals(first, replay)
+    assertTrue(NotificationFingerprint.isMediaPlaceholder("📷 Enviou uma foto"))
+  }
+
+  @Test
+  fun `documento com e sem pagina colapsa; foto nao usa messageForDedup`() {
+    val withPage = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "FR 0223",
+      "FR 0223",
+      "📄 documento-2.pdf (1 página)",
+      1,
+    )
+    val plain = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "FR 0223",
+      "FR 0223",
+      "📄 documento-2.pdf",
+      99,
+    )
+    assertEquals(withPage, plain)
+  }
 }

@@ -229,6 +229,13 @@ class OtherSideNotificationCaptureModule : Module() {
       PreservedAudioStore.clear(context)
       Unit
     }
+
+    AsyncFunction("buildMediaDiagnosticReport") Coroutine { appVersion: String, versionCode: Int ->
+      val context = appContext.reactContext ?: return@Coroutine ""
+      withContext(Dispatchers.IO) {
+        MediaDiagnosticReport.build(context, appVersion, versionCode)
+      }
+    }
   }
 
   internal fun emitNotification(notification: CapturedNotification) {
