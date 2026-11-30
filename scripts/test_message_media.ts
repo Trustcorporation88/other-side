@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  displayNotificationMessage,
   documentNameFromMessage,
   linkMessagesToMedia,
   mediaKindOfMessage,
@@ -69,6 +70,18 @@ test('reconhece foto, áudio e documento pelo texto do aviso', () => {
   assert.equal(messageMediaKind('olha o jogo'), null);
   assert.equal(messageMediaKind('📷 Foto', 'video'), null);
   assert.equal(messageMediaKind('📷 Foto'), 'image');
+});
+
+test('1902 título do cartão sem sufixo de página', () => {
+  assert.equal(
+    displayNotificationMessage('📄 documento-2.pdf (1 página)'),
+    '📄 documento-2.pdf',
+  );
+  assert.equal(
+    displayNotificationMessage('📄 documento-2.pdf (\u200E1 página)'),
+    '📄 documento-2.pdf',
+  );
+  assert.equal(displayNotificationMessage('📷 Enviou uma foto'), '📷 Enviou uma foto');
 });
 
 test('lê o nome do documento no aviso', () => {

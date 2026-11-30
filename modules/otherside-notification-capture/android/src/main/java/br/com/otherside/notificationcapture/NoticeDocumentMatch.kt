@@ -147,22 +147,48 @@ internal object NoticeDocumentMatch {
     return a.contains(b) || b.contains(a)
   }
 
+  /**
+   * Decisão única (Diagnóstico e seek usam a mesma função).
+   *
+   * Nome exacto: aceita mesmo se o ficheiro for mais antigo que o aviso
+   * (Diagnóstico 1902: PDF reenviado às 19:01 com mtime 17:45 — o WhatsApp
+   * não volta a descarregar). Stem solto continua a exigir a janela de tempo.
+   */
+  data class Decision(val accepts: Boolean, val reason: String)
+
+  fun decideHit(
+    noticeFileName: String,
+    hitName: String,
+    hitMoment: Long,
+    noticeReceivedAt: Long,
+    sameAccount: Boolean,
+  ): Decision {
+    if (!sameAccount) return Decision(false, "account_mismatch")
+    val noticeExt = extensionOf(noticeFileName)
+    val hitExt = extensionOf(hitName)
+    if (noticeExt.isNotEmpty() && hitExt.isNotEmpty() && noticeExt != hitExt) {
+      return Decision(false, "ext_mismatch")
+    }
+    if (namesMatch(noticeFileName, hitName)) return Decision(true, "ok")
+    if (!stemsLooselyMatch(noticeFileName, hitName)) return Decision(false, "name_mismatch")
+    val delta = hitMoment - noticeReceivedAt
+    if (delta < -BEFORE_MS || delta > LATER_AFTER_MS) return Decision(false, "time_window")
+    return Decision(true, "ok_stem")
+  }
+
   fun acceptsHit(
     noticeFileName: String,
     hitName: String,
     hitMoment: Long,
     noticeReceivedAt: Long,
     sameAccount: Boolean,
-  ): Boolean {
-    if (!sameAccount) return false
-    val noticeExt = extensionOf(noticeFileName)
-    val hitExt = extensionOf(hitName)
-    if (noticeExt.isNotEmpty() && hitExt.isNotEmpty() && noticeExt != hitExt) return false
-    if (namesMatch(noticeFileName, hitName)) return true
-    if (!stemsLooselyMatch(noticeFileName, hitName)) return false
-    val delta = hitMoment - noticeReceivedAt
-    return delta >= -BEFORE_MS && delta <= LATER_AFTER_MS
-  }
+  ): Boolean = decideHit(
+    noticeFileName,
+    hitName,
+    hitMoment,
+    noticeReceivedAt,
+    sameAccount,
+  ).accepts
 
   fun reason(canSearch: Boolean, folderReadable: Boolean, now: Long, receivedAt: Long): String {
     if (!canSearch && !folderReadable) return STATUS_NOT_DOWNLOADED

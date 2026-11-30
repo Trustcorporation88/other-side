@@ -24,6 +24,8 @@ import java.util.TimeZone
 internal object MediaDiagnosticReport {
   private const val NEWEST_FILES = 15
   private const val NOTICE_LIMIT = 30
+  /** Sempre listar os últimos N cartões de foto/documento mesmo com flood de texto/áudio. */
+  private const val MEDIA_NOTICE_LIMIT = 10
   private const val MEDIASTORE_ROWS = 20
   private const val DIR_NAME = "diagnostics"
 
@@ -117,6 +119,14 @@ internal object MediaDiagnosticReport {
         section("MediaStore recente (WhatsApp / Business)") { appendMediaStore(emit, context, now) }
         line("")
         section("Últimos avisos (~$NOTICE_LIMIT)") { appendNotices(emit, context, now) }
+        line("")
+        section("Últimos documentos (~$MEDIA_NOTICE_LIMIT)") {
+          appendMediaKindNotices(emit, context, now, PreservedAudio.KIND_DOCUMENT)
+        }
+        line("")
+        section("Últimas fotos (~$MEDIA_NOTICE_LIMIT)") {
+          appendMediaKindNotices(emit, context, now, PreservedAudio.KIND_IMAGE)
+        }
         line("")
         section("FileObserver / recuperação") {
           line(WhatsAppAudioPreserver.diagnosticState(context))
@@ -319,6 +329,54 @@ internal object MediaDiagnosticReport {
     }
   }
 
+  private fun appendMediaKindNotices(
+    line: (String) -> Unit,
+    context: Context,
+    now: Long,
+    kind: String,
+  ) {
+    val preserved = PreservedAudioStore.getAll(context)
+    val byMessageId = preserved
+      .filter { it.messageId.isNotBlank() }
+      .groupBy { it.messageId }
+    val notices = OtherSideNotificationStore.getAll(context)
+      .filter { record ->
+        when (kind) {
+          PreservedAudio.KIND_DOCUMENT ->
+            record.attachmentKind == PreservedAudio.KIND_DOCUMENT ||
+              NotificationVideo.isDocumentNotice(record.message)
+          PreservedAudio.KIND_IMAGE ->
+            record.attachmentKind == PreservedAudio.KIND_IMAGE ||
+              NotificationVideo.isImageNotice(record.message)
+          else -> false
+        }
+      }
+      .sortedByDescending { it.receivedAt }
+      .take(MEDIA_NOTICE_LIMIT)
+    line("count=${notices.size} kind=$kind")
+    if (notices.isEmpty()) {
+      line("  (nenhum cartão deste tipo)")
+      return
+    }
+    for (notice in notices) {
+      val fileName = NoticeDocumentMatch.fileNameFromMessage(notice.message).orEmpty()
+      val label = mediaLabel(notice.message, fileName)
+      val linked = byMessageId[notice.id].orEmpty()
+      val seekNote = when (kind) {
+        PreservedAudio.KIND_DOCUMENT -> documentSeekNote(context, notice, fileName, now)
+        PreservedAudio.KIND_IMAGE -> imageSeekNote(notice, preserved, now)
+        else -> ""
+      }
+      line(
+        "id=${notice.id.take(12)} at=${fmt(notice.receivedAt)} pkg=${notice.packageName} " +
+          "status=${notice.audioStatus} label=$label " +
+          "fileName=${fileName.ifBlank { "-" }} " +
+          "linked=${linked.joinToString("|") { "${it.kind}:${it.fileName}" }.ifBlank { "-" }}" +
+          if (seekNote.isNotEmpty()) " seek=$seekNote" else "",
+      )
+    }
+  }
+
   private fun documentSeekNote(
     context: Context,
     notice: CapturedNotification,
@@ -333,15 +391,10 @@ internal object MediaDiagnosticReport {
         "canSearch=${WhatsAppAudioPreserver.isSupported() || WhatsAppAudioPreserver.diagnosticCanReadDocuments(context)};" +
         "ageMs=${now - notice.receivedAt}"
     }
+    // Mesma decideHit do pipeline — reason=ok implica accepts=true.
     return hits.take(5).joinToString(";") { hit ->
-      val ok = NoticeDocumentMatch.acceptsHit(
-        noticeFileName = fileName,
-        hitName = hit.name,
-        hitMoment = hit.moment,
-        noticeReceivedAt = notice.receivedAt,
-        sameAccount = hit.sameAccount,
-      )
-      "name=${hit.name} moment=${fmt(hit.moment)} sameAccount=${hit.sameAccount} accepts=$ok reason=${hit.rejectReason}"
+      "name=${hit.name} moment=${fmt(hit.moment)} sameAccount=${hit.sameAccount} " +
+        "accepts=${hit.rejectReason == "ok" || hit.rejectReason == "ok_stem"} reason=${hit.rejectReason}"
     }
   }
 
@@ -367,23 +420,32 @@ internal object MediaDiagnosticReport {
           path = PartialCopyDedup.sourcePathOf(media.sourceKey).orEmpty(),
           filePackage = media.sourcePackage,
         )
-        val accepts = NoticeImageMatch.acceptsHit(
+        val decision = NoticeImageMatch.decideHit(
           hitMoment = moment,
           noticeReceivedAt = notice.receivedAt,
           sameAccount = sameAccount,
-        ) && WhatsAppAudioPreserver.imageOriginAllowedForNotice(
+        )
+        val originOk = WhatsAppAudioPreserver.imageOriginAllowedForNotice(
           media.origin,
           moment,
           notice.receivedAt,
         )
-        Triple(media, moment, accepts)
+        val accepts = decision.accepts && originOk
+        val reason = when {
+          accepts -> decision.reason
+          !sameAccount -> "account_mismatch"
+          !originOk -> "origin_sent"
+          else -> decision.reason
+        }
+        Triple(media, moment, accepts to reason)
       }
       .sortedBy { kotlin.math.abs(it.second - notice.receivedAt) }
       .take(5)
     if (near.isEmpty()) return "no_preserved_images;ageMs=${now - notice.receivedAt}"
-    return near.joinToString(";") { (media, moment, accepts) ->
+    return near.joinToString(";") { (media, moment, result) ->
+      val (accepts, reason) = result
       "name=${media.fileName} moment=${fmt(moment)} origin=${media.origin} " +
-        "messageId=${media.messageId.ifBlank { "-" }} accepts=$accepts " +
+        "messageId=${media.messageId.ifBlank { "-" }} accepts=$accepts reason=$reason " +
         "deltaMs=${moment - notice.receivedAt}"
     }
   }
@@ -429,14 +491,16 @@ internal object MediaDiagnosticReport {
   }
 
   private fun mediaLabel(message: String, fileName: String): String {
-    val body = NoticeDocumentMatch.bodyOf(message)
+    // Sem "(1 página)" / LRM — mesmo strip do cartão na UI.
+    val body = NoticeDocumentMatch.messageForDedup(message)
+      .lineSequence()
+      .lastOrNull()
+      ?.trim()
+      .orEmpty()
       .replace(Regex("\\s+"), " ")
-      .trim()
       .take(80)
-    if (fileName.isNotEmpty()) {
-      return body.replace(fileName, fileName).take(80)
-    }
-    return body.ifBlank { "-" }
+    if (fileName.isNotEmpty() && body.isNotEmpty()) return body
+    return body.ifBlank { fileName.ifBlank { "-" } }
   }
 
   private fun fmt(epochMs: Long): String =

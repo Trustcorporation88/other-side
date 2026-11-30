@@ -1337,9 +1337,10 @@ internal object WhatsAppAudioPreserver {
     }
     if (pending.isEmpty()) return
     val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
-    val used = HashSet<String>()
     for (notice in pending.sortedBy { it.receivedAt }) {
-      val alreadyLinked = images.any { it.messageId == notice.id }
+      val alreadyLinked = PreservedAudioStore.getAll(context).any {
+        it.kind == PreservedAudio.KIND_IMAGE && it.messageId == notice.id
+      }
       if (alreadyLinked) {
         val status = OtherSideNotificationStore.getAll(context)
           .firstOrNull { it.id == notice.id }?.audioStatus
@@ -1354,8 +1355,6 @@ internal object WhatsAppAudioPreserver {
         continue
       }
       val match = images
-        .filter { it.id !in used }
-        .filter { it.messageId.isBlank() || it.messageId == notice.id }
         .filter {
           accountsCompatible(
             notice.packageName,
@@ -1366,19 +1365,21 @@ internal object WhatsAppAudioPreserver {
         .filter {
           val moments = listOf(it.originalModifiedAt, it.preservedAt).filter { m -> m > 0L }
           moments.any { moment ->
-            NoticeImageMatch.acceptsHit(moment, notice.receivedAt, sameAccount = true) &&
+            NoticeImageMatch.decideHit(moment, notice.receivedAt, sameAccount = true).accepts &&
               imageOriginAllowedForNotice(it.origin, moment, notice.receivedAt)
           }
         }
         .minByOrNull { media ->
+          val ours = if (media.messageId == notice.id) 0 else 1
+          val blank = if (media.messageId.isBlank()) 0 else 1
           val moment = listOf(media.originalModifiedAt, media.preservedAt)
             .filter { it > 0L }
             .minByOrNull { kotlin.math.abs(it - notice.receivedAt) }
             ?: media.preservedAt
-          kotlin.math.abs(moment - notice.receivedAt)
+          ours * 2_000_000_000L + blank * 1_000_000_000L +
+            kotlin.math.abs(moment - notice.receivedAt)
         }
         ?: continue
-      used.add(match.id)
       stampImageNoticeSaved(context, notice, match)
     }
   }
@@ -1388,23 +1389,35 @@ internal object WhatsAppAudioPreserver {
     notice: NoticeImageMatch.Notice,
     media: PreservedAudio,
   ) {
-    // Não rouba messageId de outro cartão (causava saved + linked=- no Diagnóstico).
-    if (media.messageId.isNotBlank() && media.messageId != notice.id) return
-    val stamped = media.copy(
-      messageId = notice.id.ifBlank { media.messageId },
-      originalModifiedAt = if (notice.receivedAt > 0L) notice.receivedAt else media.originalModifiedAt,
-    )
-    val stored = PreservedAudioStore.find(context, stamped.id)
-    if (stored == null ||
-      stored.messageId != stamped.messageId ||
-      stored.originalModifiedAt != stamped.originalModifiedAt
-    ) {
-      if (stored != null) {
-        PreservedAudioStore.update(context, stamped)
-      } else if (PreservedAudioStore.save(context, stamped)) {
-        // novo
+    val stamped = if (media.messageId.isNotBlank() && media.messageId != notice.id) {
+      // Mesmo ficheiro → outro cartão: clona a linha (não rouba o messageId).
+      val shared = media.copy(
+        id = hash("${media.id}|link|${notice.id}"),
+        sourceKey = "${media.sourceKey}|link|${notice.id}",
+        messageId = notice.id,
+        preservedAt = System.currentTimeMillis(),
+      )
+      if (!PreservedAudioStore.save(context, shared)) return
+      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(shared)
+      shared
+    } else {
+      val next = media.copy(
+        messageId = notice.id.ifBlank { media.messageId },
+        originalModifiedAt = if (notice.receivedAt > 0L) notice.receivedAt else media.originalModifiedAt,
+      )
+      val stored = PreservedAudioStore.find(context, next.id)
+      if (stored == null ||
+        stored.messageId != next.messageId ||
+        stored.originalModifiedAt != next.originalModifiedAt
+      ) {
+        if (stored != null) {
+          PreservedAudioStore.update(context, next)
+        } else if (PreservedAudioStore.save(context, next)) {
+          // novo
+        }
+        OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(next)
       }
-      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(stamped)
+      next
     }
     val updated = OtherSideNotificationStore.updateAudioStatus(
       context,
@@ -1550,24 +1563,8 @@ internal object WhatsAppAudioPreserver {
     val pending = notices.toMutableList()
     val hits = documentFilesMatching(context, notices)
     for (notice in notices) {
-      val match = hits
-        .filter {
-          NoticeDocumentMatch.acceptsHit(
-            noticeFileName = notice.fileName,
-            hitName = it.name,
-            hitMoment = it.moment,
-            noticeReceivedAt = notice.receivedAt,
-            sameAccount = accountMatchesPath(notice.packageName, it),
-          )
-        }
-        .minByOrNull { hit ->
-          val exact = if (NoticeDocumentMatch.namesMatch(hit.name, notice.fileName)) 0 else 1
-          exact * 1_000_000_000L + kotlin.math.abs(hit.moment - notice.receivedAt)
-        }
-        ?: continue
-      val saved = preserveDocumentHit(context, match, notice) ?: continue
-      stampDocumentNoticeSaved(context, notice, saved)
-      pending.removeAll { it.id == notice.id }
+      val linked = linkDocumentNotice(context, notice, preloadedHits = hits)
+      if (linked) pending.removeAll { it.id == notice.id }
     }
     val now = System.currentTimeMillis()
     for (notice in pending) {
@@ -1589,6 +1586,65 @@ internal object WhatsAppAudioPreserver {
         OtherSideNotificationCaptureModule.getInstance()?.emitNotification(updated)
       }
     }
+  }
+
+  /**
+   * Caminho único de ligação: a mesma decisão do Diagnóstico (`decideHit`) +
+   * preservação que reutiliza índice já existente (mesmo sob pacote pessoal /
+   * accounts/) e permite vários cartões no mesmo ficheiro reenviado.
+   */
+  internal fun linkDocumentNotice(context: Context, notice: NoticeDocumentMatch.Notice): Boolean =
+    linkDocumentNotice(context, notice, preloadedHits = null)
+
+  private fun linkDocumentNotice(
+    context: Context,
+    notice: NoticeDocumentMatch.Notice,
+    preloadedHits: List<DocumentHit>?,
+  ): Boolean {
+    if (PreservedAudioStore.getAll(context).any {
+        it.kind == PreservedAudio.KIND_DOCUMENT && it.messageId == notice.id
+      }
+    ) {
+      OtherSideNotificationStore.updateAudioStatus(
+        context,
+        notice.id,
+        AudioAttachmentDiagnostics.SAVED,
+      )?.let { OtherSideNotificationCaptureModule.getInstance()?.emitNotification(it) }
+      synchronized(lock) { pendingNoticeDocuments.removeAll { it.id == notice.id } }
+      return true
+    }
+    val diskHits = preloadedHits ?: documentFilesMatching(context, listOf(notice))
+    val match = diskHits
+      .map { hit ->
+        val decision = NoticeDocumentMatch.decideHit(
+          noticeFileName = notice.fileName,
+          hitName = hit.name,
+          hitMoment = hit.moment,
+          noticeReceivedAt = notice.receivedAt,
+          sameAccount = accountMatchesPath(notice.packageName, hit),
+        )
+        Triple(hit, decision, if (NoticeDocumentMatch.namesMatch(hit.name, notice.fileName)) 0 else 1)
+      }
+      .filter { it.second.accepts }
+      .minByOrNull { (hit, _, exact) ->
+        exact * 1_000_000_000L + kotlin.math.abs(hit.moment - notice.receivedAt)
+      }
+      ?.first
+    if (match != null) {
+      val saved = preserveDocumentHit(context, match, notice)
+      if (saved != null) {
+        stampDocumentNoticeSaved(context, notice, saved)
+        return true
+      }
+    }
+    // Índice já tem o PDF (cópia anterior / outro cartão): religa sem novo download.
+    val fromIndex = findReusablePreservedDocument(context, notice, match?.name, match?.size ?: -1L)
+    if (fromIndex != null) {
+      val shared = shareDocumentWithNotice(context, fromIndex, notice) ?: return false
+      stampDocumentNoticeSaved(context, notice, shared)
+      return true
+    }
+    return false
   }
 
   private fun documentFoldersReadable(): Boolean {
@@ -1884,13 +1940,13 @@ internal object WhatsAppAudioPreserver {
     val moment = recoveryStamp(file)
     val pending = synchronized(lock) { pendingNoticeDocuments.toList() }
     val notice = pending.firstOrNull { candidate ->
-      NoticeDocumentMatch.acceptsHit(
+      NoticeDocumentMatch.decideHit(
         noticeFileName = candidate.fileName,
         hitName = file.name,
         hitMoment = moment,
         noticeReceivedAt = candidate.receivedAt,
         sameAccount = accountMatchesPath(candidate.packageName, file.absolutePath),
-      )
+      ).accepts
     } ?: return
     val hit = DocumentHit(
       file = file,
@@ -1908,36 +1964,38 @@ internal object WhatsAppAudioPreserver {
     hit: DocumentHit,
     notice: NoticeDocumentMatch.Notice,
   ): PreservedAudio? {
-    val pkg = NoticeDocumentMatch.accountOf(notice.packageName)
-    val existing = PreservedAudioStore.findByNameAndSize(
-      context,
-      hit.name,
-      hit.size,
-      pkg,
-      PreservedAudio.ORIGIN_RECEIVED,
-    )
-    if (existing != null) {
-      return if (existing.messageId.isEmpty()) {
-        existing.copy(messageId = notice.id).also { PreservedAudioStore.update(context, it) }
-      } else {
-        existing
-      }
+    // Diagnóstico 1902: índice tinha (ou viria a ter) o PDF como com.whatsapp
+    // (accounts/1001), enquanto o aviso é w4b — findByNameAndSize(w4b) falhava,
+    // copyToApp gerava o mesmo sourceKey e save() descartava → accepts=true sem link.
+    findReusablePreservedDocument(context, notice, hit.name, hit.size)?.let { existing ->
+      return shareDocumentWithNotice(context, existing, notice)
     }
     hit.file?.let { file ->
       if (file.isFile && file.length() > 0L) {
-        val copied = copyToApp(context, file)?.copy(messageId = notice.id) ?: return@let
-        if (PreservedAudioStore.save(context, copied)) {
-          OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(copied)
-          return copied
+        val byPath = PreservedAudioStore.getAll(context).firstOrNull {
+          it.kind == PreservedAudio.KIND_DOCUMENT &&
+            sameSourceFile(it.sourceKey, file.absolutePath, file.length())
         }
+        if (byPath != null) return shareDocumentWithNotice(context, byPath, notice)
+        val copied = copyToApp(context, file) ?: return@let
+        val withMsg = copied.copy(messageId = notice.id)
+        if (PreservedAudioStore.save(context, withMsg)) {
+          OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(withMsg)
+          return withMsg
+        }
+        val raced = PreservedAudioStore.getAll(context).firstOrNull {
+          sameSourceFile(it.sourceKey, file.absolutePath, file.length())
+        }
+        if (raced != null) return shareDocumentWithNotice(context, raced, notice)
       }
     }
     val uri = hit.contentUri ?: return null
-    val stream = runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull() ?: return null
+    val stream = runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull()
+      ?: return null
     val incoming = IncomingAudio(
       uri = uri,
       mimeType = "application/octet-stream",
-      packageName = pkg,
+      packageName = NoticeDocumentMatch.accountOf(notice.packageName),
       receivedAt = notice.receivedAt,
       messageId = notice.id,
       kind = PreservedAudio.KIND_DOCUMENT,
@@ -1946,13 +2004,83 @@ internal object WhatsAppAudioPreserver {
     return writeNotificationMedia(context, incoming, hit.name, stream).media
   }
 
+  /**
+   * PDF já no índice (qualquer pacote compatível). Inclui o caso accounts/1001
+   * marcado como com.whatsapp para aviso w4b.
+   */
+  private fun findReusablePreservedDocument(
+    context: Context,
+    notice: NoticeDocumentMatch.Notice,
+    hitName: String?,
+    hitSize: Long,
+  ): PreservedAudio? {
+    val wantName = hitName?.takeIf { it.isNotEmpty() } ?: notice.fileName
+    if (wantName.isEmpty()) return null
+    return PreservedAudioStore.getAll(context)
+      .asSequence()
+      .filter { it.kind == PreservedAudio.KIND_DOCUMENT }
+      .filter {
+        NoticeDocumentMatch.namesMatch(it.fileName, wantName) ||
+          NoticeDocumentMatch.stemsLooselyMatch(it.fileName, wantName)
+      }
+      .filter { hitSize <= 0L || it.sizeBytes == hitSize }
+      .filter {
+        accountsCompatible(
+          notice.packageName,
+          path = PartialCopyDedup.sourcePathOf(it.sourceKey).orEmpty(),
+          filePackage = it.sourcePackage,
+        )
+      }
+      .minByOrNull { media ->
+        val already = if (media.messageId == notice.id) 0 else 1
+        val named = if (NoticeDocumentMatch.namesMatch(media.fileName, wantName)) 0 else 1
+        already * 2_000_000_000L + named * 1_000_000_000L +
+          kotlin.math.abs(media.originalModifiedAt - notice.receivedAt)
+      }
+  }
+
+  /**
+   * Um ficheiro → vários cartões (reenvio do mesmo PDF). Não rouba o messageId
+   * do cartão anterior: clona a linha do índice apontando para o mesmo localPath.
+   */
+  private fun shareDocumentWithNotice(
+    context: Context,
+    existing: PreservedAudio,
+    notice: NoticeDocumentMatch.Notice,
+  ): PreservedAudio? {
+    if (existing.messageId.isEmpty() || existing.messageId == notice.id) {
+      val updated = existing.copy(messageId = notice.id)
+      if (existing.messageId != notice.id) {
+        PreservedAudioStore.update(context, updated)
+          ?: run {
+            if (!PreservedAudioStore.save(context, updated)) return null
+          }
+      }
+      return updated
+    }
+    val shared = existing.copy(
+      id = hash("${existing.id}|link|${notice.id}"),
+      sourceKey = "${existing.sourceKey}|link|${notice.id}",
+      messageId = notice.id,
+      preservedAt = System.currentTimeMillis(),
+    )
+    if (!PreservedAudioStore.save(context, shared)) {
+      return PreservedAudioStore.getAll(context).firstOrNull { it.messageId == notice.id }
+    }
+    OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(shared)
+    return shared
+  }
+
   private fun stampDocumentNoticeSaved(
     context: Context,
     notice: NoticeDocumentMatch.Notice,
     media: PreservedAudio,
   ) {
-    if (media.messageId != notice.id) {
+    if (media.messageId.isEmpty()) {
       updateNotificationMediaMessageId(context, media.id, notice.id)
+    } else if (media.messageId != notice.id) {
+      // Defesa: nunca sobrescrever messageId de outro cartão — partilha.
+      shareDocumentWithNotice(context, media, notice) ?: return
     }
     val updated = OtherSideNotificationStore.updateAudioStatus(
       context,
@@ -2548,27 +2676,18 @@ internal object WhatsAppAudioPreserver {
     )
     return documentFilesMatching(context, listOf(probe)).map { hit ->
       val sameAccount = accountMatchesPath(notice.packageName, hit)
-      val accepts = NoticeDocumentMatch.acceptsHit(
+      val decision = NoticeDocumentMatch.decideHit(
         noticeFileName = fileName,
         hitName = hit.name,
         hitMoment = hit.moment,
         noticeReceivedAt = notice.receivedAt,
         sameAccount = sameAccount,
       )
-      val reason = when {
-        accepts -> "ok"
-        !sameAccount -> "account_mismatch"
-        NoticeDocumentMatch.extensionOf(fileName) != NoticeDocumentMatch.extensionOf(hit.name) &&
-          NoticeDocumentMatch.extensionOf(fileName).isNotEmpty() &&
-          NoticeDocumentMatch.extensionOf(hit.name).isNotEmpty() -> "ext_mismatch"
-        !NoticeDocumentMatch.stemsLooselyMatch(fileName, hit.name) -> "name_mismatch"
-        else -> "time_window"
-      }
       MediaDiagnosticReport.DiagnosticDocHit(
         name = hit.name,
         moment = hit.moment,
         sameAccount = sameAccount,
-        rejectReason = reason,
+        rejectReason = decision.reason,
       )
     }
   }
