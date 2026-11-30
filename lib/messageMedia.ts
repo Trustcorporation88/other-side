@@ -185,6 +185,13 @@ export function normalizeDocumentName(name: string): string {
     .trim();
 }
 
+/** Extensão limpa ("pdf") — ignora bidi e sufixo de página. */
+export function documentExtensionOf(name: string): string {
+  const cleaned = stripInvisibleNameChars(name).replace(DOCUMENT_PAGE_SUFFIX, '').trim();
+  const match = cleaned.match(/\.([a-z0-9]{1,5})$/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
 function accountOf(packageName?: string): string {
   return packageName === 'com.whatsapp.w4b' ? 'com.whatsapp.w4b' : 'com.whatsapp';
 }

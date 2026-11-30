@@ -54,6 +54,7 @@ class NoticeDocumentMatchTest {
       "documento-2",
       NoticeDocumentMatch.normalizeName("documento-2.pdf (\u200E1 página)"),
     )
+    assertEquals("pdf", NoticeDocumentMatch.extensionOf("documento-2.pdf (\u200E1 página)"))
     assertTrue(
       NoticeDocumentMatch.namesMatch("documento-2.pdf (\u200E1 página)", "documento-2.pdf"),
     )

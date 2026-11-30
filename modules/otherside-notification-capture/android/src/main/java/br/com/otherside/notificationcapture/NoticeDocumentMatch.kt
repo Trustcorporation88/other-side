@@ -125,12 +125,14 @@ internal object NoticeDocumentMatch {
     return a.isNotEmpty() && a == b
   }
 
-  /** Extensão minúscula ("pdf") ou vazio. */
+  /** Extensão minúscula ("pdf") ou vazio — ignora sufixo de página / bidi. */
   fun extensionOf(name: String): String {
-    val cleaned = stripInvisible(name).trim()
+    val cleaned = cleanFileName(name)
     val dot = cleaned.lastIndexOf('.')
     if (dot < 0 || dot == cleaned.lastIndex) return ""
-    return cleaned.substring(dot + 1).lowercase(Locale.ROOT)
+    val ext = cleaned.substring(dot + 1).lowercase(Locale.ROOT)
+    // Só letras/dígitos: evita "pdf (1 página)" se o strip falhar.
+    return if (ext.matches(Regex("^[a-z0-9]{1,5}$"))) ext else ""
   }
 
   /**
