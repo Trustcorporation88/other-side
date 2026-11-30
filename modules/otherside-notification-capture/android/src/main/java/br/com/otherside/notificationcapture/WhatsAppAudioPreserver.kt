@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -15,6 +16,8 @@ import android.util.Log
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -101,17 +104,25 @@ internal object WhatsAppAudioPreserver {
   private val lock = Any()
   private val pendingNoticeVideos = ArrayList<NoticeVideoMatch.Notice>()
   private var noticeRetryUntil = 0L
-  private val worker = Executors.newSingleThreadExecutor()
+  private val worker = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "otherside-media-worker").apply { isDaemon = true }
+  }
+  private val videoWorker = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "otherside-video-worker").apply { isDaemon = true }
+  }
   private val observers = mutableListOf<RecursiveFileObserver>()
   private val observedPaths = HashSet<String>()
   @Volatile
   private var lastVideoNotifyAt = 0L
   private val scanQueued = AtomicBoolean(false)
+  private val videoSeekQueued = AtomicBoolean(false)
   private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
     Thread(runnable, "otherside-voice-scan").apply { isDaemon = true }
   }
   private const val SCAN_BATCH = 40
+  private const val QUICK_SETTLE_MS = 3_000L
   private const val SETTLE_MS = 15_000L
+  private const val MAX_LIVE_VIDEO_BYTES = 100L * 1024 * 1024
 
   /** Android 11+ com acesso a todos os arquivos concedido. */
   fun isSupported(): Boolean = runCatching {
@@ -121,29 +132,43 @@ internal object WhatsAppAudioPreserver {
   fun start(context: Context) {
     val appContext = context.applicationContext
     scheduleNoticeVideoRetries(appContext)
-    worker.execute { seekStoredNoticeVideos(appContext) }
-    val roots: List<File>
-    synchronized(lock) {
-      if (!isSupported()) return
-      roots = existingRoots()
-      if (roots.isEmpty()) return
-      roots.forEach { root ->
-        if (!observedPaths.add(root.absolutePath)) return@forEach
-        RecursiveFileObserver(root) { file -> submit(appContext, file) }
-          .also { it.start() }
-          .let(observers::add)
-      }
-    }
-    // Varredura de recuperação a cada chamada (inclui o retorno do app ao primeiro plano),
-    // pois o inotify do Android 11+ pode perder eventos em alguns aparelhos. Uma só na fila.
+    queueStoredVideoSeek(appContext)
+    // Observadores e varredura de recuperação correm sempre fora da thread de UI/JS.
     if (!scanQueued.compareAndSet(false, true)) return
     worker.execute {
       try {
-        scanExisting(appContext, roots)
+        if (isSupported()) {
+          val roots = ensureObservers(appContext)
+          if (roots.isNotEmpty()) scanExisting(appContext, roots)
+        } else {
+          scanMediaStoreFallback(appContext)
+        }
       } finally {
         scanQueued.set(false)
       }
     }
+  }
+
+  private fun queueStoredVideoSeek(appContext: Context) {
+    if (!videoSeekQueued.compareAndSet(false, true)) return
+    videoWorker.execute {
+      try {
+        seekStoredNoticeVideos(appContext)
+      } finally {
+        videoSeekQueued.set(false)
+      }
+    }
+  }
+
+  private fun ensureObservers(appContext: Context): List<File> = synchronized(lock) {
+    val roots = existingRoots()
+    roots.forEach { root ->
+      if (!observedPaths.add(root.absolutePath)) return@forEach
+      RecursiveFileObserver(root) { file -> submit(appContext, file) }
+        .also { it.start() }
+        .let(observers::add)
+    }
+    roots
   }
 
   fun stop() = synchronized(lock) {
@@ -175,7 +200,13 @@ internal object WhatsAppAudioPreserver {
             } else if (
               isMedia(file.name) &&
               !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
-              !PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length())
+              !PreservedAudioStore.hasSameNameAndSize(
+                context,
+                file.name,
+                file.length(),
+                packageOf(file.absolutePath),
+                originOf(file.absolutePath),
+              )
             ) {
               missing.add(file)
             }
@@ -204,18 +235,151 @@ internal object WhatsAppAudioPreserver {
     }
   }
 
-  private fun submit(context: Context, file: File) {
-    worker.execute {
-      if (isVideo(file.name)) {
-        if (file.isFile && file.length() > 0L) {
-          notifyVideoReady()
-          pendingNoticeFor(file)?.let { notice ->
-            preserveNoticeVideo(context, file, notice)
-          }
-        }
-        return@execute
+  /**
+   * Reserva para aparelhos sem "Acesso a todos os arquivos": lê fotos e áudios recentes
+   * do WhatsApp que o Android expôs no MediaStore quando as permissões de mídia estão ativas.
+   */
+  private fun scanMediaStoreFallback(context: Context) {
+    if (canReadMediaImages(context)) {
+      val imageCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+      } else {
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
       }
+      scanMediaStoreCollection(context, imageCollection, PreservedAudio.KIND_IMAGE)
+    }
+    if (canReadMediaAudio(context)) {
+      val audioCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+      } else {
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+      }
+      scanMediaStoreCollection(context, audioCollection, PreservedAudio.KIND_AUDIO)
+    }
+  }
+
+  private fun scanMediaStoreCollection(context: Context, collection: Uri, kind: String) {
+    val now = System.currentTimeMillis()
+    val cutoffSec = (now - INITIAL_SCAN_WINDOW_MS) / 1000L
+    val projection = mutableListOf(
+      MediaStore.MediaColumns._ID,
+      MediaStore.MediaColumns.DISPLAY_NAME,
+      MediaStore.MediaColumns.SIZE,
+      MediaStore.MediaColumns.DATE_MODIFIED,
+      MediaStore.MediaColumns.DATE_ADDED,
+      MediaStore.MediaColumns.DATA,
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
+    }
+    val selection = "${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?"
+    val args = arrayOf(cutoffSec.toString(), cutoffSec.toString())
+    val sort = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+    val cursor = runCatching {
+      context.contentResolver.query(collection, projection.toTypedArray(), selection, args, sort)
+    }.getOrNull() ?: return
+    val limit = (PreservedMediaCap.DEFAULT_LIMITS[kind] ?: 200).coerceAtMost(200)
+    var copiedCount = 0
+    cursor.use { rows ->
+      val idCol = rows.getColumnIndex(MediaStore.MediaColumns._ID)
+      val nameCol = rows.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+      val sizeCol = rows.getColumnIndex(MediaStore.MediaColumns.SIZE)
+      val modifiedCol = rows.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+      val addedCol = rows.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+      val dataCol = rows.getColumnIndex(MediaStore.MediaColumns.DATA)
+      val relativeCol = rows.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+      if (idCol < 0 || nameCol < 0) return@use
+      while (rows.moveToNext() && copiedCount < limit) {
+        val name = rows.getString(nameCol)?.trim().orEmpty()
+        val size = if (sizeCol >= 0) rows.getLong(sizeCol) else 0L
+        if (name.isEmpty() || size <= 0L) continue
+        if (kind == PreservedAudio.KIND_IMAGE && !isImage(name)) continue
+        if (kind == PreservedAudio.KIND_AUDIO && !isAudio(name)) continue
+        val data = if (dataCol >= 0) rows.getString(dataCol).orEmpty() else ""
+        val relative = if (relativeCol >= 0) rows.getString(relativeCol).orEmpty() else ""
+        val path = data.ifBlank { relative.trimEnd('/', '\\') + "/" + name }
+        if (!isWhatsAppMediaStorePath(path)) continue
+        val pkg = packageOf(path)
+        val origin = originOf(path)
+        if (PreservedAudioStore.hasSameNameAndSize(context, name, size, pkg, origin)) continue
+        val modifiedAt = if (modifiedCol >= 0) rows.getLong(modifiedCol) * 1000L else 0L
+        val addedAt = if (addedCol >= 0) rows.getLong(addedCol) * 1000L else 0L
+        val moment = maxOf(modifiedAt, addedAt).takeIf { it > 0L } ?: now
+        val uri = ContentUris.withAppendedId(collection, rows.getLong(idCol))
+        val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() ?: continue
+        val incoming = IncomingAudio(
+          uri = uri.toString(),
+          mimeType = if (kind == PreservedAudio.KIND_IMAGE) "image/*" else "audio/*",
+          packageName = pkg,
+          receivedAt = moment,
+          messageId = "",
+          kind = kind,
+          origin = origin,
+        )
+        val written = writeNotificationMedia(context, incoming, name, stream)
+        if (written.media != null) copiedCount++
+      }
+    }
+  }
+
+  private fun isWhatsAppMediaStorePath(path: String): Boolean {
+    val lower = path.replace('\\', '/').lowercase(Locale.ROOT)
+    return lower.contains("whatsapp")
+  }
+
+  private fun canReadMediaImages(context: Context): Boolean = when {
+    Build.VERSION.SDK_INT >= 33 -> granted(context, Manifest.permission.READ_MEDIA_IMAGES)
+    else -> granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+  }
+
+  private fun canReadMediaAudio(context: Context): Boolean = when {
+    Build.VERSION.SDK_INT >= 33 -> granted(context, Manifest.permission.READ_MEDIA_AUDIO)
+    else -> granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+  }
+
+  private fun submit(context: Context, file: File) {
+    if (isVideo(file.name)) {
+      videoWorker.execute {
+        if (!file.isFile || file.length() <= 0L) return@execute
+        notifyVideoReady()
+        val matched = pendingNoticeFor(file)
+        if (matched != null) {
+          val saved = preserveNoticeVideo(context, file, matched)
+          if (saved != null) {
+            val updated = OtherSideNotificationStore.updateAudioStatus(
+              context,
+              matched.id,
+              AudioAttachmentDiagnostics.SAVED,
+            )
+            if (updated != null) {
+              OtherSideNotificationCaptureModule.getInstance()?.emitNotification(updated)
+            }
+            if (matched.slots <= 1) {
+              synchronized(lock) { pendingNoticeVideos.removeAll { it.id == matched.id } }
+            }
+          }
+          return@execute
+        }
+        if (file.length() <= MAX_LIVE_VIDEO_BYTES) {
+          preserveLiveVideo(context, file)
+        }
+      }
+      return
+    }
+    worker.execute {
       preserve(context, file)
+    }
+  }
+
+  private fun preserveLiveVideo(context: Context, file: File) {
+    if (!isVideo(file.name) || !file.isFile || file.length() <= 0L) return
+    val pkg = packageOf(file.absolutePath)
+    val origin = originOf(file.absolutePath)
+    if (PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())) return
+    if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length(), pkg, origin)) return
+    val media = copyToApp(context, file) ?: return
+    if (PreservedAudioStore.save(context, media)) {
+      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(media)
     }
   }
 
@@ -229,7 +393,7 @@ internal object WhatsAppAudioPreserver {
     val appContext = context.applicationContext
     rememberNoticeVideos(notices)
     scheduleNoticeVideoRetries(appContext)
-    worker.execute { seekNoticeVideos(appContext, notices) }
+    videoWorker.execute { seekNoticeVideos(appContext, notices) }
   }
 
   private fun rememberNoticeVideos(notices: List<NoticeVideoMatch.Notice>) {
@@ -251,7 +415,7 @@ internal object WhatsAppAudioPreserver {
     }
     for (delay in NoticeVideoMatch.RETRY_DELAYS_MS) {
       scheduler.schedule({
-        worker.execute { seekStoredNoticeVideos(appContext) }
+        queueStoredVideoSeek(appContext)
         if (delay == NoticeVideoMatch.RETRY_DELAYS_MS.last()) {
           synchronized(lock) { noticeRetryUntil = 0L }
         }
@@ -312,10 +476,11 @@ internal object WhatsAppAudioPreserver {
     if (notices.isEmpty()) return
     val afterMs = NoticeVideoMatch.LATER_AFTER_MS
     val hits = LinkedHashMap<String, VideoHit>()
+    val noticeTimes = notices.map { it.receivedAt }.toLongArray()
     for (file in videoFilesInWindow(notices, afterMs)) {
       val stamp = NoticeVideoMatch.bestStamp(
-        notices.map { it.receivedAt }.toLongArray(),
-        longArrayOf(file.lastModified()),
+        noticeTimes,
+        fileTimeStamps(file),
         NoticeVideoMatch.BEFORE_MS,
         afterMs,
       )
@@ -402,12 +567,21 @@ internal object WhatsAppAudioPreserver {
             file.isFile &&
               isVideo(file.name) &&
               file.length() > 0L &&
-              file.lastModified() in start..end
+              fileTimeStamps(file).any { it in start..end }
           }
           .forEach(found::add)
       }
     }
     return found
+  }
+
+  private fun fileTimeStamps(file: File): LongArray {
+    val modified = file.lastModified()
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return longArrayOf(modified)
+    val created = runCatching {
+      Files.readAttributes(file.toPath(), BasicFileAttributes::class.java).creationTime().toMillis()
+    }.getOrDefault(0L)
+    return if (created > 0L && created != modified) longArrayOf(modified, created) else longArrayOf(modified)
   }
 
   private fun videoHitsFromMediaStore(
@@ -528,15 +702,20 @@ internal object WhatsAppAudioPreserver {
   ): PreservedAudio? {
     if (!isVideo(file.name) || !file.isFile || file.length() == 0L) return null
     if (!NoticeVideoMatch.accepts(notice, file.absolutePath)) return null
-    val noticeAt = notice.receivedAt
+    val pkg = packageOf(file.absolutePath)
+    val origin = originOf(file.absolutePath)
     if (PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())) {
-      return stampNoticeTime(context, findByPath(context, file.absolutePath, file.length()), noticeAt)
+      return stampNoticeLink(context, findByPath(context, file.absolutePath, file.length()), notice)
     }
-    if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length())) {
-      return stampNoticeTime(context, findByNameAndSize(context, file.name, file.length()), noticeAt)
+    if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length(), pkg, origin)) {
+      return stampNoticeLink(
+        context,
+        PreservedAudioStore.findByNameAndSize(context, file.name, file.length(), pkg, origin),
+        notice,
+      )
     }
     val media = copyToApp(context, file) ?: return null
-    return stampNoticeTime(context, media, noticeAt)
+    return stampNoticeLink(context, media, notice)
   }
 
   private fun preserveNoticeContent(
@@ -548,6 +727,7 @@ internal object WhatsAppAudioPreserver {
     if (!NoticeVideoMatch.accepts(notice, hit.path)) return null
     val stream = runCatching { context.contentResolver.openInputStream(Uri.parse(uri)) }.getOrNull()
       ?: return null
+    val origin = originOf(hit.path)
     val incoming = IncomingAudio(
       uri = uri,
       mimeType = "video/mp4",
@@ -555,28 +735,54 @@ internal object WhatsAppAudioPreserver {
       receivedAt = notice.receivedAt,
       messageId = notice.id,
       kind = PreservedAudio.KIND_VIDEO,
+      origin = origin,
     )
     val written = writeNotificationMedia(context, incoming, hit.displayName, stream)
-    val media = written.media?.copy(origin = originOf(hit.path))
-    return stampNoticeTime(context, media, notice.receivedAt)
+    return stampNoticeLink(context, written.media?.copy(origin = origin), notice)
   }
 
-  /** O cartão liga o arquivo pelo horário do aviso, mesmo se o download terminou depois. */
-  private fun stampNoticeTime(context: Context, media: PreservedAudio?, noticeAt: Long): PreservedAudio? {
+  /** O cartão liga o arquivo diretamente pelo id da mensagem e pelo horário do aviso. */
+  private fun stampNoticeLink(
+    context: Context,
+    media: PreservedAudio?,
+    notice: NoticeVideoMatch.Notice,
+  ): PreservedAudio? {
     if (media == null) return null
-    val stamped = if (noticeAt > 0L) media.copy(originalModifiedAt = noticeAt) else media
+    val noticeAt = notice.receivedAt
+    val stamped = media.copy(
+      originalModifiedAt = if (noticeAt > 0L) noticeAt else media.originalModifiedAt,
+      messageId = notice.id.ifBlank { media.messageId },
+    )
     val stored = PreservedAudioStore.find(context, stamped.id)
-    if (stored?.originalModifiedAt == stamped.originalModifiedAt && stored.origin == stamped.origin) {
+    if (
+      stored != null &&
+      stored.originalModifiedAt == stamped.originalModifiedAt &&
+      stored.origin == stamped.origin &&
+      stored.messageId == stamped.messageId
+    ) {
       return stored
     }
-    if (!PreservedAudioStore.save(context, stamped)) {
-      PreservedAudioStore.delete(context, stamped.id)
-      if (!PreservedAudioStore.save(context, stamped)) {
-        return PreservedAudioStore.find(context, stamped.id)
-      }
+    val saved = if (stored != null) {
+      PreservedAudioStore.update(context, stamped)
+    } else if (PreservedAudioStore.save(context, stamped)) {
+      stamped
+    } else {
+      PreservedAudioStore.find(context, stamped.id)
     }
-    OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(stamped)
-    return stamped
+    if (saved != null) {
+      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(saved)
+    }
+    return saved
+  }
+
+  /** Atualiza o messageId de uma mídia já salva do aviso quando o id final do cartão muda. */
+  fun updateNotificationMediaMessageId(context: Context, mediaId: String, messageId: String) {
+    if (mediaId.isBlank() || messageId.isBlank()) return
+    val stored = PreservedAudioStore.find(context, mediaId) ?: return
+    if (stored.messageId == messageId) return
+    PreservedAudioStore.update(context, stored.copy(messageId = messageId))?.let { updated ->
+      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(updated)
+    }
   }
 
   private fun notifyVideoReady() {
@@ -587,13 +793,17 @@ internal object WhatsAppAudioPreserver {
   }
 
   /**
-   * O aviso citou uma nota de voz que ainda não está no índice. Varre agora e de novo
-   * depois que um download em andamento teve tempo de fechar o arquivo. O inotify do
-   * Android 11+ perde eventos; ficar na aba Áudios não dispara outra varredura sozinho.
+   * O aviso citou uma nota de voz, foto ou documento que ainda não está no índice.
+   * Varre agora e de novo depois que o download teve tempo de fechar o arquivo.
    */
   fun watchForIncomingVoice(context: Context) {
+    watchForIncomingMedia(context)
+  }
+
+  fun watchForIncomingMedia(context: Context) {
     val appContext = context.applicationContext
     start(appContext)
+    scheduler.schedule({ start(appContext) }, QUICK_SETTLE_MS, TimeUnit.MILLISECONDS)
     scheduler.schedule({ start(appContext) }, SETTLE_MS, TimeUnit.MILLISECONDS)
   }
 
@@ -604,6 +814,32 @@ internal object WhatsAppAudioPreserver {
   fun saveNotificationAudio(context: Context, audio: IncomingAudio): PreservedAudio? {
     val opened = openNotification(context, audio.uri) ?: return null
     return writeNotificationAudio(context, audio, opened.displayName, opened.stream)
+  }
+
+  /**
+   * Reserva quando não há acesso a todos os arquivos: copia a imagem do próprio aviso
+   * (somente se os bytes forem realmente de imagem) para a foto aparecer no cartão e na aba Fotos.
+   */
+  fun saveNotificationImage(
+    context: Context,
+    packageName: String,
+    messageId: String,
+    notice: ParsedNotice,
+  ): PreservedAudio? {
+    if (notice.dataUri.isBlank()) return null
+    val mime = notice.mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
+    if (!mime.startsWith("image/")) return null
+    val opened = openNotification(context, notice.dataUri) ?: return null
+    val incoming = IncomingAudio(
+      uri = notice.dataUri,
+      mimeType = notice.mimeType,
+      packageName = packageName,
+      receivedAt = notice.receivedAt,
+      messageId = messageId,
+      kind = PreservedAudio.KIND_IMAGE,
+      origin = PreservedAudio.ORIGIN_RECEIVED,
+    )
+    return writeNotificationMedia(context, incoming, opened.displayName, opened.stream).media
   }
 
   /**
@@ -674,6 +910,7 @@ internal object WhatsAppAudioPreserver {
     return try {
       input.use { stream ->
         val video = audio.kind == PreservedAudio.KIND_VIDEO
+        val image = audio.kind == PreservedAudio.KIND_IMAGE
         val head = readPrefix(stream, 16)
         if (video) {
           val mime = audio.mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
@@ -681,10 +918,18 @@ internal object WhatsAppAudioPreserver {
           if (head.size < 8) return MediaWrite(empty = true)
           if (NotificationVideo.imageBytes(head)) return MediaWrite(notVideo = true)
           if (!declared && !NotificationVideo.videoBytes(head)) return MediaWrite(notVideo = true)
+        } else if (image) {
+          if (head.size < 4) return MediaWrite(empty = true)
+          if (!NotificationVideo.imageBytes(head)) return MediaWrite(notVideo = true)
         }
-        val identity = if (video) NotificationVideo.identity(audio) else NotificationAudio.identity(audio)
+        val identity = when {
+          video -> NotificationVideo.identity(audio)
+          image -> "notification-image://${audio.packageName}/${audio.messageId.ifBlank { NotificationVideo.uriKey(audio.uri) }}/${NotificationVideo.uriKey(audio.uri)}"
+          else -> NotificationAudio.identity(audio)
+        }
         val destDir = File(context.filesDir, DEST_DIR).apply { mkdirs() }
-        val temp = File(destDir, "notice-${audio.messageId.take(24)}.part")
+        val tempTag = audio.messageId.ifBlank { NotificationVideo.uriKey(audio.uri) }.take(24)
+        val temp = File(destDir, "notice-$tempTag.part")
         temp.outputStream().use { output ->
           if (head.isNotEmpty()) output.write(head)
           stream.copyTo(output)
@@ -698,14 +943,16 @@ internal object WhatsAppAudioPreserver {
           temp.delete()
           return MediaWrite(media = existing)
         }
-        val fileName = if (video) {
-          NotificationVideo.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
-        } else {
-          NotificationAudio.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+        val fileName = when {
+          video -> NotificationVideo.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+          image -> imageFileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
+          else -> NotificationAudio.fileNameFor(displayName, audio.uri, audio.mimeType, audio.receivedAt)
         }
-        if (PreservedAudioStore.hasSameNameAndSize(context, fileName, size)) {
+        if (PreservedAudioStore.hasSameNameAndSize(context, fileName, size, audio.packageName, audio.origin)) {
           temp.delete()
-          return MediaWrite(media = findByNameAndSize(context, fileName, size))
+          return MediaWrite(
+            media = PreservedAudioStore.findByNameAndSize(context, fileName, size, audio.packageName, audio.origin),
+          )
         }
         val sourceKey = "$identity|$size"
         val id = hash(sourceKey)
@@ -719,6 +966,11 @@ internal object WhatsAppAudioPreserver {
           dest.delete()
           return MediaWrite(empty = true)
         }
+        val thumbPath = when {
+          image -> writeThumbnail(context, dest, id).orEmpty()
+          video -> writeVideoThumbnail(context, dest, id).orEmpty()
+          else -> ""
+        }
         val media = PreservedAudio(
           id = id,
           sourceKey = sourceKey,
@@ -726,10 +978,12 @@ internal object WhatsAppAudioPreserver {
           localPath = dest.absolutePath,
           sizeBytes = dest.length(),
           sourcePackage = audio.packageName,
-          origin = PreservedAudio.ORIGIN_RECEIVED,
+          origin = audio.origin,
           originalModifiedAt = audio.receivedAt,
           preservedAt = System.currentTimeMillis(),
-          kind = if (video) PreservedAudio.KIND_VIDEO else PreservedAudio.KIND_AUDIO,
+          kind = audio.kind,
+          thumbPath = thumbPath,
+          messageId = audio.messageId,
         )
         if (!PreservedAudioStore.save(context, media)) {
           val kept = PreservedAudioStore.find(context, id)
@@ -743,6 +997,24 @@ internal object WhatsAppAudioPreserver {
       Log.e(TAG, "Não foi possível copiar a mídia do aviso", error)
       MediaWrite()
     }
+  }
+
+  private fun imageFileNameFor(displayName: String?, uri: String, mime: String, receivedAt: Long): String {
+    val cleanDisplay = displayName?.substringAfterLast('/')?.substringAfterLast('\\')?.trim().orEmpty()
+    if (cleanDisplay.isNotEmpty() && cleanDisplay.length <= 180 && !cleanDisplay.contains("..") && isImage(cleanDisplay)) {
+      return cleanDisplay
+    }
+    val cleanLeaf = leafOf(uri).trim()
+    if (cleanLeaf.isNotEmpty() && cleanLeaf.length <= 180 && !cleanLeaf.contains("..") && isImage(cleanLeaf)) {
+      return cleanLeaf
+    }
+    val ext = when (mime.substringBefore(';').trim().lowercase(Locale.ROOT)) {
+      "image/png" -> "png"
+      "image/webp" -> "webp"
+      "image/gif" -> "gif"
+      else -> "jpg"
+    }
+    return "foto-$receivedAt-${NotificationVideo.uriKey(uri)}.$ext"
   }
 
   private fun readPrefix(stream: InputStream, size: Int): ByteArray {
@@ -821,8 +1093,10 @@ internal object WhatsAppAudioPreserver {
 
   private fun preserve(context: Context, file: File) {
     if (!isMedia(file.name) || !file.isFile || file.length() == 0L) return
+    val pkg = packageOf(file.absolutePath)
+    val origin = originOf(file.absolutePath)
     if (PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length())) return
-    if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length())) return
+    if (PreservedAudioStore.hasSameNameAndSize(context, file.name, file.length(), pkg, origin)) return
     val media = copyToApp(context, file) ?: return
     if (PreservedAudioStore.save(context, media)) {
       OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(media)
@@ -847,8 +1121,11 @@ internal object WhatsAppAudioPreserver {
       }
 
       val kind = kindOf(file.name)
-      // Miniatura só para imagens: mantém a galeria leve e sobrevive ao apagar o arquivo cheio.
-      val thumbPath = if (kind == PreservedAudio.KIND_IMAGE) writeThumbnail(context, dest, id).orEmpty() else ""
+      val thumbPath = when (kind) {
+        PreservedAudio.KIND_IMAGE -> writeThumbnail(context, dest, id).orEmpty()
+        PreservedAudio.KIND_VIDEO -> writeVideoThumbnail(context, dest, id).orEmpty()
+        else -> ""
+      }
 
       return PreservedAudio(
         id = id,
@@ -948,6 +1225,38 @@ internal object WhatsAppAudioPreserver {
     }
   }
 
+  /** Extrai um quadro JPEG do vídeo copiado para aparecer na galeria e no visualizador. */
+  private fun writeVideoThumbnail(context: Context, videoFile: File, id: String): String? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+      retriever.setDataSource(videoFile.absolutePath)
+      val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+      val maxDim = maxOf(raw.width, raw.height)
+      val bitmap = if (maxDim > THUMB_TARGET_PX && maxDim > 0) {
+        val scale = THUMB_TARGET_PX.toFloat() / maxDim.toFloat()
+        val scaled = Bitmap.createScaledBitmap(
+          raw,
+          (raw.width * scale).toInt().coerceAtLeast(1),
+          (raw.height * scale).toInt().coerceAtLeast(1),
+          true,
+        )
+        if (scaled !== raw) raw.recycle()
+        scaled
+      } else {
+        raw
+      }
+      val thumbDir = File(context.filesDir, THUMB_DIR).apply { mkdirs() }
+      val thumbFile = File(thumbDir, "$id.jpg")
+      thumbFile.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out) }
+      bitmap.recycle()
+      thumbFile.absolutePath
+    } catch (_: Throwable) {
+      null
+    } finally {
+      runCatching { retriever.release() }
+    }
+  }
+
   /**
    * Enumera TODA a mídia no disco (áudio, imagem, documento e vídeo) — SEM copiar.
    * Base do backup no Drive: vídeo sobe direto da pasta do WhatsApp, sem cópia no app.
@@ -1011,9 +1320,6 @@ internal object WhatsAppAudioPreserver {
 
   private fun findSaved(context: Context, identity: String, size: Long): PreservedAudio? =
     PreservedAudioStore.getAll(context).firstOrNull { sameSourceFile(it.sourceKey, identity, size) }
-
-  private fun findByNameAndSize(context: Context, fileName: String, size: Long): PreservedAudio? =
-    PreservedAudioStore.getAll(context).firstOrNull { it.fileName == fileName && it.sizeBytes == size }
 
   private fun findByPath(context: Context, path: String, size: Long): PreservedAudio? =
     PreservedAudioStore.getAll(context).firstOrNull { sameSourceFile(it.sourceKey, path, size) }

@@ -13,12 +13,13 @@ import {
   type PreservedAudio,
 } from '@otherside/notification-capture';
 
-type MediaKind = 'audio' | 'image';
+type MediaKind = 'audio' | 'image' | 'video';
 
-export function usePreservedMedia(kind: MediaKind) {
+export function usePreservedMedia(kind: MediaKind | readonly MediaKind[]) {
   const [allItems, setAllItems] = useState<PreservedAudio[]>([]);
   const [hasAccess, setHasAccess] = useState(false);
   const supported = isNativeAvailable && isAudioPreservationSupported();
+  const kindKey = typeof kind === 'string' ? kind : kind.join(',');
 
   const refresh = useCallback(() => {
     if (!isNativeAvailable) {
@@ -26,12 +27,15 @@ export function usePreservedMedia(kind: MediaKind) {
       setHasAccess(false);
       return;
     }
-    const granted = hasAllFilesAccess();
-    setHasAccess(granted);
-    setAllItems(granted ? getPreservedAudios() : []);
+    setHasAccess(hasAllFilesAccess());
+    // Mídias já preservadas no app (avisos ou MediaStore) continuam visíveis mesmo sem acesso total.
+    setAllItems(getPreservedAudios());
   }, []);
 
-  const items = useMemo(() => allItems.filter((item) => item.kind === kind), [allItems, kind]);
+  const items = useMemo(() => {
+    const allowed = new Set(kindKey.split(','));
+    return allItems.filter((item) => allowed.has(item.kind));
+  }, [allItems, kindKey]);
 
   const requestAccess = useCallback(() => {
     requestAllFilesAccess();
@@ -43,10 +47,11 @@ export function usePreservedMedia(kind: MediaKind) {
   }, []);
 
   const clearAll = useCallback(() => {
-    const toDelete = allItems.filter((item) => item.kind === kind);
+    const allowed = new Set(kindKey.split(','));
+    const toDelete = allItems.filter((item) => allowed.has(item.kind));
     toDelete.forEach((item) => deletePreservedAudio(item.id));
-    setAllItems((current) => current.filter((item) => item.kind !== kind));
-  }, [allItems, kind]);
+    setAllItems((current) => current.filter((item) => !allowed.has(item.kind)));
+  }, [allItems, kindKey]);
 
   useEffect(() => {
     if (isNativeAvailable) startAudioPreservation();

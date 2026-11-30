@@ -13,7 +13,11 @@ export function isWhatsAppAppName(value: string | undefined): boolean {
 }
 
 export function cleanedProgressText(message: string | undefined): string {
-  return (message ?? '').trim().replace(/[.…]+$/u, '').trim();
+  return (message ?? '')
+    .trim()
+    .replace(/^[^A-Za-z0-9\u00C0-\u024F]+/, '')
+    .replace(/[.…]+$/u, '')
+    .trim();
 }
 
 export function isWhatsAppProgressText(

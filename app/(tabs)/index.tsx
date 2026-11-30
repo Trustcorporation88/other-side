@@ -12,9 +12,17 @@ import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { openNotificationSettings } from '@otherside/notification-capture';
+import {
+  getVideoAccessStatus,
+  hasAllFilesAccess,
+  openAppSettings,
+  openNotificationSettings,
+  requestAllFilesAccess,
+  requestGalleryAccess,
+  startAudioPreservation,
+} from '@otherside/notification-capture';
 import { LinkifiedText } from '@/components/LinkifiedText';
-import { useMessageMedia } from '@/hooks/useMessageMedia';
+import { refreshMessageMedia, useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
 import { messageMediaKind, videosForMessage, type LinkableKind } from '@/lib/messageMedia';
 import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
@@ -95,6 +103,22 @@ export default function MessagesScreen() {
     }
 
     openNotificationSettings();
+    setTimeout(refresh, 700);
+  }
+
+  async function requestVideoPermission() {
+    if (!nativeAvailable) return;
+    const status = getVideoAccessStatus();
+    if (status === 'partial') {
+      openAppSettings();
+    } else if (!hasAllFilesAccess()) {
+      await requestGalleryAccess();
+      if (getVideoAccessStatus() !== 'full') {
+        requestAllFilesAccess();
+      }
+    }
+    startAudioPreservation();
+    refreshMessageMedia();
     setTimeout(refresh, 700);
   }
 
@@ -219,6 +243,8 @@ export default function MessagesScreen() {
               const mediaId =
                 videoIds.length > 0 ? videoIds[0] : mediaKind ? mediaByMessage.get(notification.id) : undefined;
               const severalVideos = videoIds.length > 1;
+              const needsVideoPermission =
+                mediaKind === 'video' && !mediaId && notification.audioStatus === 'video_no_permission';
               const audioStatusLabel =
                 mediaKind === 'video' || mediaId ? null : getAudioStatusLabel(notification.audioStatus);
               const openMedia = (id: string) => {
@@ -263,11 +289,26 @@ export default function MessagesScreen() {
                       </Text>
                       <Text style={styles.mediaActionArrow}>›</Text>
                     </View>
+                  ) : needsVideoPermission ? (
+                    <View>
+                      <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => void requestVideoPermission()}
+                        style={({ pressed }) => [styles.mediaAction, pressed && styles.pressed]}>
+                        <Text style={styles.mediaActionText}>Permitir acesso aos vídeos</Text>
+                        <Text style={styles.mediaActionArrow}>↗</Text>
+                      </Pressable>
+                    </View>
                   ) : mediaKind === 'video' && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
                   ) : mediaKind && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>
                       Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).
+                    </Text>
+                  ) : mediaKind && !mediaId ? (
+                    <Text style={styles.mediaMissing}>
+                      Mídia preservada — abra na aba {mediaKind === 'audio' ? 'Áudios' : 'Fotos'}.
                     </Text>
                   ) : null}
                   <Text style={styles.messageMeta}>
@@ -275,7 +316,7 @@ export default function MessagesScreen() {
                   </Text>
                 </>
               );
-              if (severalVideos) {
+              if (severalVideos || needsVideoPermission) {
                 return (
                   <View key={notification.id} style={styles.messageCard}>
                     {body}

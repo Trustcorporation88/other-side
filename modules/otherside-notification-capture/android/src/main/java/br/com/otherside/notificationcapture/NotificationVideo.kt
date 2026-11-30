@@ -11,16 +11,51 @@ import java.util.Locale
 internal object NotificationVideo {
   private val VIDEO_EMOJI = Regex("[\uD83C\uDFA5\uD83D\uDCF9\uD83C\uDFAC]")
   private val VIDEO_LINE = Regex(
-    "^(?:enviou\\s+)?(?:(?:um|uma|\\d+)\\s+)?v[ií]deos?(?:\\s*\\(?\\d{1,2}:\\d{2}(?::\\d{2})?\\)?)?$",
+    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?v[ií]deos?(?:\\s*\\(?\\d{1,2}:\\d{2}(?::\\d{2})?\\)?)?$",
     RegexOption.IGNORE_CASE,
   )
+  private val VIDEO_CAPTION = Regex("^v[ií]deo:\\s+\\S.*$", RegexOption.IGNORE_CASE)
+  private val PHOTO_EMOJI = Regex("[\uD83D\uDCF7\uD83D\uDCF8]")
+  private val PHOTO_LINE = Regex(
+    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?(?:fotos?|imagens?|photos?|images?)$",
+    RegexOption.IGNORE_CASE,
+  )
+  private val DOC_EMOJI = Regex("[\uD83D\uDCC4\uD83D\uDCCE]")
+  private val DOC_LINE = Regex("^(?:documento|document)$", RegexOption.IGNORE_CASE)
 
   fun isVideoNotice(text: String): Boolean {
     val latest = text.lineSequence().lastOrNull()?.trim().orEmpty()
     if (latest.isEmpty()) return false
     val colon = latest.indexOf(": ")
-    val body = if (colon in 1..59) latest.substring(colon + 2).trim() else latest
+    val body = if (colon in 1..59 && !VIDEO_CAPTION.matches(latest)) latest.substring(colon + 2).trim() else latest
     return looksLikeVideo(body)
+  }
+
+  fun isImageNotice(text: String): Boolean {
+    val latest = text.lineSequence().lastOrNull()?.trim().orEmpty()
+    if (latest.isEmpty() || isVideoNotice(latest)) return false
+    val colon = latest.indexOf(": ")
+    val body = if (colon in 1..59) latest.substring(colon + 2).trim() else latest
+    if (body.isEmpty()) return false
+    if (body.lowercase(Locale.ROOT).contains("visualização única") || body.lowercase(Locale.ROOT).contains("view once")) {
+      return false
+    }
+    if (PHOTO_EMOJI.containsMatchIn(body)) return true
+    val plain = body
+      .replace("\uFFFC", "")
+      .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+    return plain.isNotEmpty() && PHOTO_LINE.matches(plain)
+  }
+
+  fun isDocumentNotice(text: String): Boolean {
+    val latest = text.lineSequence().lastOrNull()?.trim().orEmpty()
+    if (latest.isEmpty()) return false
+    val colon = latest.indexOf(": ")
+    val body = if (colon in 1..59) latest.substring(colon + 2).trim() else latest
+    if (DOC_EMOJI.containsMatchIn(body)) return true
+    return DOC_LINE.matches(body.trim())
   }
 
   /**
@@ -90,6 +125,41 @@ internal object NotificationVideo {
     return notice.copy(message = "Vídeo")
   }
 
+  /**
+   * Preserva fotos e notas de voz que chegaram só com URI (sem texto no MessagingStyle)
+   * sem criar cartões vazios para miniaturas extras ao lado de outra linha com texto.
+   */
+  fun keepAfterMediaRead(
+    notice: ParsedNotice,
+    savedVideo: Boolean,
+    copiedAudio: Boolean,
+    hasOtherTextLines: Boolean,
+    fallbackText: String,
+  ): ParsedNotice? {
+    if (savedVideo) {
+      return if (notice.message.isNotBlank()) notice else notice.copy(message = "Vídeo")
+    }
+    if (copiedAudio) {
+      return if (notice.message.isNotBlank()) notice else notice.copy(message = "Mensagem de voz")
+    }
+    if (!notice.uriOnly || notice.message.isNotBlank()) {
+      return notice
+    }
+    if (hasOtherTextLines) {
+      return null
+    }
+    val cleanedFallback = fallbackText.trim()
+    if (cleanedFallback.isNotEmpty() && !NotificationContent.isSummary("", cleanedFallback)) {
+      return notice.copy(message = cleanedFallback)
+    }
+    val mime = notice.mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
+    return when {
+      mime.startsWith("image/") -> notice.copy(message = "📷 Foto")
+      mime.startsWith("audio/") || mime == "application/ogg" -> notice.copy(message = "Mensagem de voz")
+      else -> null
+    }
+  }
+
   fun imageBytes(header: ByteArray): Boolean {
     if (header.size >= 3 && header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()) {
       return true
@@ -122,6 +192,7 @@ internal object NotificationVideo {
   private fun looksLikeVideo(body: String): Boolean {
     if (body.isEmpty()) return false
     if (VIDEO_EMOJI.containsMatchIn(body)) return true
+    if (VIDEO_CAPTION.matches(body)) return true
     val plain = body
       .replace("\uFFFC", "")
       .replace(Regex("[^\\p{L}\\p{N}():\\s]"), " ")

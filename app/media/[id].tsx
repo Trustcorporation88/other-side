@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 
 import {
   deletePreservedAudio,
@@ -84,11 +84,23 @@ function videoMimeType(fileName: string): string {
   return 'video/mp4';
 }
 
-function openWithApp(uri: string, mimeType: string): boolean {
+function openWithApp(uri: string, mimeType: string, fileName?: string): boolean {
   try {
     return openContentUri(new File(uri).contentUri, mimeType);
   } catch {
-    return false;
+    // O FileProvider do Expo cobre filesDir e cacheDir, mas não /storage/emulated/0.
+    // Quando o arquivo veio direto da pasta do WhatsApp, copiamos para o cache antes de abrir.
+    try {
+      const source = new File(uri);
+      if (!source.exists) return false;
+      const safeName = (fileName || source.name || 'media.bin').replace(/[^A-Za-z0-9._-]/g, '_');
+      const cached = new File(Paths.cache, `open-${safeName}`);
+      if (cached.exists) cached.delete();
+      source.copy(cached);
+      return openContentUri(cached.contentUri, mimeType);
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -147,6 +159,7 @@ export default function MediaScreen() {
           ? !openWithApp(
               resolution.uri,
               item.kind === 'video' ? videoMimeType(item.fileName) : documentMimeType(item.fileName),
+              item.fileName,
             )
           : false;
       setResult({ key, resolution, openFailed });
@@ -176,11 +189,12 @@ export default function MediaScreen() {
       ? failureMessage(resolution.reason, resolution.detail, item.kind, skip.length > 0)
       : '';
 
-  const canDelete = item != null && item.kind === 'image' && item.localPath !== '';
+  const canDelete = item != null && (item.kind === 'image' || item.kind === 'video') && item.localPath !== '';
 
   function confirmDelete() {
     if (!item) return;
-    Alert.alert('Apagar foto', 'A cópia local será removida deste aparelho.', [
+    const isVideo = item.kind === 'video';
+    Alert.alert(isVideo ? 'Apagar vídeo' : 'Apagar foto', 'A cópia local será removida deste aparelho.', [
       { text: 'Cancelar', style: 'cancel' },
       {
         text: 'Apagar',
@@ -273,6 +287,7 @@ export default function MediaScreen() {
           <FilePanel
             uri={uri}
             fileName={item.fileName}
+            thumbUri={item.thumbUri}
             initialFailed={current?.openFailed ?? false}
             label="Abrir vídeo"
             mimeType={videoMimeType(item.fileName)}
@@ -343,12 +358,14 @@ function AudioPanel({ uri }: { uri: string }) {
 function FilePanel({
   uri,
   fileName,
+  thumbUri,
   initialFailed,
   label,
   mimeType,
 }: {
   uri: string;
   fileName: string;
+  thumbUri?: string;
   initialFailed: boolean;
   label: string;
   mimeType: string;
@@ -357,6 +374,9 @@ function FilePanel({
 
   return (
     <View style={styles.center}>
+      {thumbUri ? (
+        <Image source={{ uri: thumbUri }} style={styles.thumbFallback} resizeMode="contain" />
+      ) : null}
       <Text style={styles.docName} numberOfLines={3}>
         {fileName}
       </Text>
@@ -365,7 +385,7 @@ function FilePanel({
       )}
       <Pressable
         accessibilityRole="button"
-        onPress={() => setFailed(!openWithApp(uri, mimeType))}
+        onPress={() => setFailed(!openWithApp(uri, mimeType, fileName))}
         style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
         <Text style={styles.primaryButtonText}>{label}</Text>
         <Text style={styles.primaryButtonText}>↗</Text>

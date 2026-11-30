@@ -16,10 +16,11 @@ internal object WhatsAppSystemNotice {
     RegexOption.IGNORE_CASE,
   )
   private val VIDEO_TO = Regex(
-    """^(?:enviando|sending)\s+(?:(\d+|um|uma|a|an)\s+)?v[ií]deos?\s+(?:para|to)\s+(.+)$""",
+    """^(?:enviando|sending)\s+(?:(?:\d+\s+(?:de|of)\s+)?(\d+|um|uma|a|an)\s+)?v[ií]deos?(?:\s*\(\d+/\d+\))?\s+(?:para|to)\s+(.+)$""",
     RegexOption.IGNORE_CASE,
   )
-  private val SLOTS = Regex("""(\d+)\s+v[ií]deos""", RegexOption.IGNORE_CASE)
+  private val SLOTS = Regex("""(\d+)\s+v[ií]deos?""", RegexOption.IGNORE_CASE)
+  private val LEADING_NON_WORD = Regex("""^[^\p{L}\p{N}]+""")
 
   fun isAppName(value: String): Boolean {
     val name = value.trim().lowercase(Locale.ROOT).replace('\u00A0', ' ')
@@ -155,5 +156,5 @@ internal object WhatsAppSystemNotice {
   }
 
   private fun cleaned(message: String): String =
-    message.trim().trimEnd('.', '…').trim()
+    message.trim().replace(LEADING_NON_WORD, "").trimEnd('.', '…').trim()
 }

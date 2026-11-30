@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Image,
@@ -28,11 +28,15 @@ const colors = {
   amber: '#F1B65B',
 };
 
+const PHOTO_AND_VIDEO = ['image', 'video'] as const;
+type MediaFilter = 'all' | 'image' | 'video';
+
 export default function FotosScreen() {
   const router = useRouter();
   const { items, supported, hasAccess, nativeAvailable, requestAccess, refresh, clearAll } =
-    usePreservedMedia('image');
+    usePreservedMedia(PHOTO_AND_VIDEO);
   const { senderByMedia } = useMessageMedia();
+  const [filter, setFilter] = useState<MediaFilter>('all');
 
   useFocusEffect(
     useCallback(() => {
@@ -40,9 +44,16 @@ export default function FotosScreen() {
     }, [refresh]),
   );
 
-  function openPhoto(photo: PreservedAudio) {
-    router.push({ pathname: '/media/[id]', params: { id: photo.id } });
+  function openMedia(item: PreservedAudio) {
+    router.push({ pathname: '/media/[id]', params: { id: item.id } });
   }
+
+  const hasVideos = useMemo(() => items.some((item) => item.kind === 'video'), [items]);
+  const effectiveFilter = hasVideos ? filter : 'all';
+  const visibleItems = useMemo(
+    () => (effectiveFilter === 'all' ? items : items.filter((item) => item.kind === effectiveFilter)),
+    [items, effectiveFilter],
+  );
 
   const groups = useMemo(() => {
     const startOfDay = (ts: number) => {
@@ -66,7 +77,7 @@ export default function FotosScreen() {
     };
 
     const byDay = new Map<number, PreservedAudio[]>();
-    for (const item of items) {
+    for (const item of visibleItems) {
       const key = startOfDay(momentOf(item));
       const bucket = byDay.get(key);
       if (bucket) bucket.push(item);
@@ -79,10 +90,10 @@ export default function FotosScreen() {
         label: labelFor(dayStart),
         items: dayItems.sort((a, b) => momentOf(b) - momentOf(a)),
       }));
-  }, [items]);
+  }, [visibleItems]);
 
   function confirmClear() {
-    Alert.alert('Apagar todas as fotos', 'Todas as cópias locais de fotos serão removidas.', [
+    Alert.alert('Apagar fotos e vídeos', 'Todas as cópias locais de fotos e vídeos serão removidas.', [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Apagar tudo', style: 'destructive', onPress: () => clearAll() },
     ]);
@@ -95,9 +106,9 @@ export default function FotosScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>OTHERSIDE</Text>
-            <Text style={styles.title}>Fotos</Text>
+            <Text style={styles.title}>Fotos e vídeos</Text>
           </View>
-          {hasAccess && items.length > 0 && (
+          {items.length > 0 && (
             <Pressable
               accessibilityRole="button"
               onPress={confirmClear}
@@ -108,8 +119,8 @@ export default function FotosScreen() {
         </View>
 
         <Text style={styles.intro}>
-          Fotos recebidas no WhatsApp são copiadas para cá assim que chegam ao aparelho — mesmo que
-          sejam apagadas depois na conversa.
+          Fotos e vídeos do WhatsApp são copiados para cá assim que chegam ao aparelho — mesmo que
+          sejam apagados depois na conversa.
         </Text>
 
         {!nativeAvailable ? (
@@ -117,7 +128,7 @@ export default function FotosScreen() {
             tone="amber"
             label="APK ANDROID NECESSÁRIO"
             title="Recurso disponível apenas no APK."
-            description="A preservação de fotos usa um módulo nativo que o Expo Go não incorpora. Instale o APK do OtherSide."
+            description="A preservação de fotos e vídeos usa um módulo nativo que o Expo Go não incorpora. Instale o APK do OtherSide."
           />
         ) : !supported ? (
           <GateCard
@@ -126,12 +137,12 @@ export default function FotosScreen() {
             title="Seu Android ainda não é compatível."
             description="A leitura da pasta de mídia do WhatsApp exige Android 11 ou superior."
           />
-        ) : !hasAccess ? (
+        ) : !hasAccess && items.length === 0 ? (
           <GateCard
             tone="blue"
             label="ACESSO AOS ARQUIVOS"
             title="Autorize o acesso a todos os arquivos."
-            description="As fotos do WhatsApp ficam numa pasta protegida. Para copiá-las antes que sumam, o OtherSide precisa da permissão “Acesso a todos os arquivos”. Nada é enviado para fora do aparelho sem você conectar um backup."
+            description="As fotos e vídeos do WhatsApp ficam numa pasta protegida. Para copiá-los antes que sumam, o OtherSide precisa da permissão “Acesso a todos os arquivos”. Nada é enviado para fora do aparelho sem você conectar um backup."
             actionLabel="Conceder acesso"
             onPress={requestAccess}
           />
@@ -140,32 +151,83 @@ export default function FotosScreen() {
             <View style={styles.emptyIcon}>
               <Text style={styles.emptyIconGlyph}>▢</Text>
             </View>
-            <Text style={styles.emptyTitle}>Nenhuma foto preservada ainda</Text>
+            <Text style={styles.emptyTitle}>Nenhuma foto ou vídeo preservado ainda</Text>
             <Text style={styles.emptyDescription}>
-              Quando uma foto chegar no WhatsApp e for baixada, a cópia aparecerá aqui, pronta para
-              ver mesmo depois de apagada.
+              Quando uma foto ou vídeo chegar no WhatsApp e for baixado, a cópia aparecerá aqui,
+              pronta para ver mesmo depois de apagada.
             </Text>
           </View>
         ) : (
           <View style={styles.list}>
+            {!hasAccess && (
+              <GateCard
+                tone="blue"
+                label="PERMISSÃO PENDENTE"
+                title="Autorize o acesso a todos os arquivos para novas fotos e vídeos."
+                description="Os arquivos já salvos continuam aqui. Para capturar novos arquivos direto da pasta do WhatsApp, libere o acesso a todos os arquivos."
+                actionLabel="Conceder acesso"
+                onPress={requestAccess}
+              />
+            )}
+            {hasVideos && (
+              <View style={styles.filterRow}>
+                {([
+                  ['all', 'Tudo'],
+                  ['image', 'Fotos'],
+                  ['video', 'Vídeos'],
+                ] as const).map(([key, label]) => {
+                  const active = effectiveFilter === key;
+                  return (
+                    <Pressable
+                      key={key}
+                      accessibilityRole="button"
+                      onPress={() => setFilter(key)}
+                      style={[styles.filterChip, active && styles.filterChipActive]}>
+                      <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
             {groups.map((group) => (
               <View key={group.key} style={styles.dayGroup}>
                 <Text style={styles.dayHeader}>{group.label}</Text>
                 <View style={styles.grid}>
-                  {group.items.map((photo) => {
-                    const sender = senderByMedia.get(photo.id);
+                  {group.items.map((item) => {
+                    const sender = senderByMedia.get(item.id);
+                    const isVideo = item.kind === 'video';
+                    const previewUri = isVideo ? item.thumbUri : item.thumbUri || item.uri;
                     return (
                       <Pressable
-                        key={photo.id}
+                        key={item.id}
                         accessibilityRole="imagebutton"
-                        accessibilityLabel={sender ? `Abrir foto de ${sender.sender}` : 'Abrir foto'}
-                        onPress={() => openPhoto(photo)}
+                        accessibilityLabel={
+                          sender
+                            ? `Abrir ${isVideo ? 'vídeo' : 'foto'} de ${sender.sender}`
+                            : isVideo
+                              ? 'Abrir vídeo'
+                              : 'Abrir foto'
+                        }
+                        onPress={() => openMedia(item)}
                         style={({ pressed }) => [styles.thumb, pressed && styles.pressed]}>
-                        <Image
-                          source={{ uri: photo.thumbUri || photo.uri }}
-                          style={styles.thumbImage}
-                          resizeMode="cover"
-                        />
+                        {previewUri ? (
+                          <Image
+                            source={{ uri: previewUri }}
+                            style={styles.thumbImage}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <View style={styles.videoPlaceholder}>
+                            <Text style={styles.videoPlaceholderGlyph}>▶</Text>
+                          </View>
+                        )}
+                        {isVideo && (
+                          <View style={styles.videoBadge}>
+                            <Text style={styles.videoBadgeText}>▶ VÍDEO</Text>
+                          </View>
+                        )}
                         {sender && (
                           <Text style={styles.thumbSender} numberOfLines={1}>
                             {sender.sender}
@@ -332,7 +394,20 @@ const styles = StyleSheet.create({
     maxWidth: 290,
     textAlign: 'center',
   },
-  list: { gap: 24 },
+  list: { gap: 20 },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  filterChip: {
+    backgroundColor: colors.navySoft,
+    borderColor: '#173555',
+    borderRadius: 20,
+    borderWidth: 1,
+    justifyContent: 'center',
+    minHeight: 34,
+    paddingHorizontal: 14,
+  },
+  filterChipActive: { backgroundColor: colors.blue, borderColor: colors.blue },
+  filterChipText: { color: colors.blueSoft, fontSize: 13, fontWeight: '700' },
+  filterChipTextActive: { color: '#061329' },
   dayGroup: { gap: 10 },
   dayHeader: {
     color: colors.muted,
@@ -351,6 +426,24 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   thumbImage: { height: '100%', width: '100%' },
+  videoPlaceholder: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceRaised,
+    height: '100%',
+    justifyContent: 'center',
+    width: '100%',
+  },
+  videoPlaceholderGlyph: { color: colors.blueSoft, fontSize: 28, fontWeight: '800' },
+  videoBadge: {
+    backgroundColor: 'rgba(3, 9, 18, 0.78)',
+    borderRadius: 6,
+    left: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    position: 'absolute',
+    top: 6,
+  },
+  videoBadgeText: { color: colors.white, fontSize: 9, fontWeight: '800', letterSpacing: 0.6 },
   thumbSender: {
     backgroundColor: 'rgba(3, 9, 18, 0.72)',
     bottom: 0,

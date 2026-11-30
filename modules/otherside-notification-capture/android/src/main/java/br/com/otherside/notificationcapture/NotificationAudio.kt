@@ -13,6 +13,7 @@ internal data class IncomingAudio(
   val receivedAt: Long,
   val messageId: String,
   val kind: String = PreservedAudio.KIND_AUDIO,
+  val origin: String = PreservedAudio.ORIGIN_RECEIVED,
 )
 
 internal object NotificationAudio {
