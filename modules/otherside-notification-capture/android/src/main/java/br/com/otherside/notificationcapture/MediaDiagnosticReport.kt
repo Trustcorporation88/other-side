@@ -351,16 +351,30 @@ internal object MediaDiagnosticReport {
     now: Long,
   ): String {
     if (notice.audioStatus == AudioAttachmentDiagnostics.SAVED) return "saved"
-    val account = NoticeImageMatch.accountOf(notice.packageName)
     val near = preserved
       .filter { it.kind == PreservedAudio.KIND_IMAGE }
-      .filter { NoticeImageMatch.accountOf(it.sourcePackage) == account }
+      .filter {
+        WhatsAppAudioPreserver.accountsCompatible(
+          notice.packageName,
+          path = PartialCopyDedup.sourcePathOf(it.sourceKey).orEmpty(),
+          filePackage = it.sourcePackage,
+        )
+      }
       .map { media ->
         val moment = maxOf(media.originalModifiedAt, media.preservedAt)
+        val sameAccount = WhatsAppAudioPreserver.accountsCompatible(
+          notice.packageName,
+          path = PartialCopyDedup.sourcePathOf(media.sourceKey).orEmpty(),
+          filePackage = media.sourcePackage,
+        )
         val accepts = NoticeImageMatch.acceptsHit(
           hitMoment = moment,
           noticeReceivedAt = notice.receivedAt,
-          sameAccount = true,
+          sameAccount = sameAccount,
+        ) && WhatsAppAudioPreserver.imageOriginAllowedForNotice(
+          media.origin,
+          moment,
+          notice.receivedAt,
         )
         Triple(media, moment, accepts)
       }

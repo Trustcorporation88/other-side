@@ -1249,7 +1249,6 @@ internal object WhatsAppAudioPreserver {
     val base = Environment.getExternalStorageDirectory() ?: return
     val start = notice.receivedAt - NoticeImageMatch.BEFORE_MS
     val end = notice.receivedAt + NoticeImageMatch.LATER_AFTER_MS
-    val account = NoticeImageMatch.accountOf(notice.packageName)
     val roots = (CANDIDATE_RELATIVE_ROOTS + accountMediaRelativeRoots(base))
       .filter { it.contains("Images", ignoreCase = true) }
       .distinct()
@@ -1263,7 +1262,7 @@ internal object WhatsAppAudioPreserver {
           maxVisit = RecentMediaFiles.RECOVERY_MAX_VISIT_PER_ROOT,
         ) { file ->
           file.isFile && isImage(file.name) && file.length() > 0L &&
-            NoticeImageMatch.accountOf(packageOf(file.absolutePath)) == account
+            accountsCompatible(notice.packageName, path = file.absolutePath)
         }
         for (file in newest.files) {
           val inWindow = fileTimeStamps(file).any { it in start..end } ||
@@ -1291,14 +1290,13 @@ internal object WhatsAppAudioPreserver {
     if (!file.isFile || file.length() <= 0L || !isImage(file.name)) return
     val moment = recoveryStamp(file)
     val pending = synchronized(lock) { pendingNoticeImages.toList() }
-    val account = NoticeImageMatch.accountOf(packageOf(file.absolutePath))
     val notice = pending
       .filter {
         NoticeImageMatch.acceptsHit(
           hitMoment = moment,
           noticeReceivedAt = it.receivedAt,
-          sameAccount = NoticeImageMatch.accountOf(it.packageName) == account,
-        )
+          sameAccount = accountsCompatible(it.packageName, path = file.absolutePath),
+        ) && imageOriginAllowedForNotice(originOf(file.absolutePath), moment, it.receivedAt)
       }
       .minByOrNull { kotlin.math.abs(it.receivedAt - moment) }
       ?: return
@@ -1355,16 +1353,21 @@ internal object WhatsAppAudioPreserver {
         synchronized(lock) { pendingNoticeImages.removeAll { it.id == notice.id } }
         continue
       }
-      val account = NoticeImageMatch.accountOf(notice.packageName)
       val match = images
         .filter { it.id !in used }
         .filter { it.messageId.isBlank() || it.messageId == notice.id }
-        .filter { NoticeImageMatch.accountOf(it.sourcePackage) == account }
-        .filter { it.origin != PreservedAudio.ORIGIN_SENT }
+        .filter {
+          accountsCompatible(
+            notice.packageName,
+            path = PartialCopyDedup.sourcePathOf(it.sourceKey).orEmpty(),
+            filePackage = it.sourcePackage,
+          )
+        }
         .filter {
           val moments = listOf(it.originalModifiedAt, it.preservedAt).filter { m -> m > 0L }
           moments.any { moment ->
-            NoticeImageMatch.acceptsHit(moment, notice.receivedAt, sameAccount = true)
+            NoticeImageMatch.acceptsHit(moment, notice.receivedAt, sameAccount = true) &&
+              imageOriginAllowedForNotice(it.origin, moment, notice.receivedAt)
           }
         }
         .minByOrNull { media ->
@@ -1625,14 +1628,18 @@ internal object WhatsAppAudioPreserver {
           ) { it.isFile && isDocument(it.name) && it.length() > 0L }
           for (file in newest.files) {
             val moment = recoveryStamp(file)
+            // Inclui nome igual mesmo com conta divergente: o seek ainda exige
+            // acceptsHit; o diagnóstico passa a mostrar account_mismatch em vez de no_hits.
             val useful = notices.any { notice ->
-              NoticeDocumentMatch.acceptsHit(
-                noticeFileName = notice.fileName,
-                hitName = file.name,
-                hitMoment = moment,
-                noticeReceivedAt = notice.receivedAt,
-                sameAccount = accountMatchesPath(notice.packageName, file.absolutePath),
-              )
+              NoticeDocumentMatch.namesMatch(notice.fileName, file.name) ||
+                NoticeDocumentMatch.stemsLooselyMatch(notice.fileName, file.name) ||
+                NoticeDocumentMatch.acceptsHit(
+                  noticeFileName = notice.fileName,
+                  hitName = file.name,
+                  hitMoment = moment,
+                  noticeReceivedAt = notice.receivedAt,
+                  sameAccount = accountMatchesPath(notice.packageName, file.absolutePath),
+                )
             }
             if (!useful) continue
             hits.add(
@@ -1654,18 +1661,65 @@ internal object WhatsAppAudioPreserver {
 
   private fun accountMatchesPath(packageName: String, hit: DocumentHit): Boolean {
     val path = hit.file?.absolutePath ?: ""
-    return accountMatchesPath(packageName, path)
+    return accountsCompatible(packageName, path = path)
   }
 
-  private fun accountMatchesPath(packageName: String, path: String): Boolean {
-    if (path.isEmpty()) return true
-    val account = NoticeDocumentMatch.accountOf(packageName)
-    val fileAccount = packageOf(path)
-    // Download/ sem pasta WhatsApp: packageOf pode cair no pessoal; não bloqueia.
-    if (fileAccount.isEmpty() || path.replace('\\', '/').lowercase(Locale.ROOT).contains("/download")) {
+  private fun accountMatchesPath(packageName: String, path: String): Boolean =
+    accountsCompatible(packageName, path = path)
+
+  /**
+   * Conta do aviso compatível com o caminho/pacote do arquivo.
+   *
+   * Diagnóstico 1.0.31 (17:48): avisos `com.whatsapp.w4b` (FR 0223) citavam
+   * `documento-2.pdf` / "Enviou uma foto", mas os arquivos estavam só em
+   * `Android/media/com.whatsapp/WhatsApp/accounts/1001/...` — as pastas Media
+   * do Business estavam vazias/ausentes. `packageOf` marca esse caminho como
+   * pessoal; a comparação estrita rejeitava o hit (`seek=no_hits` / foto
+   * `accepts=false` só com imagens w4b antigas).
+   */
+  internal fun accountsCompatible(
+    noticePackage: String,
+    path: String = "",
+    filePackage: String = "",
+  ): Boolean {
+    val noticeAccount = NoticeDocumentMatch.accountOf(noticePackage)
+    val normalized = path.replace('\\', '/').lowercase(Locale.ROOT)
+    if (normalized.contains("/download")) return true
+    // Pacote declarado no índice (ex.: cópia w4b gravada em Pictures/) prevalece.
+    if (filePackage.isNotEmpty() &&
+      NoticeDocumentMatch.accountOf(filePackage) == noticeAccount
+    ) {
       return true
     }
-    return NoticeDocumentMatch.accountOf(fileAccount) == account
+    if (path.isEmpty()) {
+      return filePackage.isEmpty()
+    }
+    val pathAccount = NoticeDocumentMatch.accountOf(packageOf(path))
+    if (pathAccount == noticeAccount) return true
+    // Business ↔ multi-conta do pacote pessoal (accounts/{id}), não o Media principal.
+    return noticeAccount == "com.whatsapp.w4b" &&
+      pathAccount == "com.whatsapp" &&
+      isPersonalMultiAccountPath(path)
+  }
+
+  /** Pasta `.../com.whatsapp/WhatsApp/accounts/{id}/...` (não o Media principal). */
+  internal fun isPersonalMultiAccountPath(path: String): Boolean {
+    val lower = path.replace('\\', '/').lowercase(Locale.ROOT)
+    return lower.contains("/com.whatsapp/whatsapp/accounts/")
+  }
+
+  /**
+   * Fotos em Sent/ só ligam se o mtime está na janela curta do aviso.
+   * Diagnóstico 1748: IMG-20261130-WA0100.jpg em accounts/1001/.../Sent no
+   * mesmo segundo do aviso w4b — o filtro cego `origin != SENT` descartava.
+   */
+  internal fun imageOriginAllowedForNotice(
+    origin: String,
+    hitMoment: Long,
+    noticeReceivedAt: Long,
+  ): Boolean {
+    if (origin != PreservedAudio.ORIGIN_SENT) return true
+    return kotlin.math.abs(hitMoment - noticeReceivedAt) <= NoticeImageMatch.BEFORE_MS
   }
 
   private fun documentHitsFromMediaStore(
