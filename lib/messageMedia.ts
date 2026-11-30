@@ -149,10 +149,16 @@ export function messageMediaKind(message: string, attachmentKind?: string): Link
 }
 
 const DOCUMENT_PAGE_SUFFIX = /\s*[(（•·]\s*\d+\s*(?:p[áa]ginas?|pages?)\s*[)）]?\s*$/i;
+/** LRM/RLM, embeddings bidi e isolates — o WhatsApp injeta U+200E antes de "1 página". */
+const INVISIBLE_BIDI = /[\u200E\u200F\u202A-\u202E\u2066-\u2069\u200B\uFEFF]/g;
+
+export function stripInvisibleNameChars(value: string): string {
+  return value.replace(INVISIBLE_BIDI, '');
+}
 
 /** Nome do documento mostrado no aviso ("📄 Contrato.pdf"), se houver. */
 export function documentNameFromMessage(message: string): string | null {
-  const body = bodyOf(message);
+  const body = bodyOf(stripInvisibleNameChars(message));
   const match = body.match(DOCUMENT_EMOJI);
   if (!match || match.index == null) return null;
   const name = body
@@ -168,7 +174,7 @@ export function documentNameFromMessage(message: string): string | null {
  * Mantém o "-2" de nomes reais ("documento-2.pdf").
  */
 export function normalizeDocumentName(name: string): string {
-  return name
+  return stripInvisibleNameChars(name)
     .trim()
     .toLowerCase()
     .replace(DOCUMENT_PAGE_SUFFIX, '')
@@ -177,6 +183,13 @@ export function normalizeDocumentName(name: string): string {
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Extensão limpa ("pdf") — ignora bidi e sufixo de página. */
+export function documentExtensionOf(name: string): string {
+  const cleaned = stripInvisibleNameChars(name).replace(DOCUMENT_PAGE_SUFFIX, '').trim();
+  const match = cleaned.match(/\.([a-z0-9]{1,5})$/i);
+  return match ? match[1].toLowerCase() : '';
 }
 
 function accountOf(packageName?: string): string {

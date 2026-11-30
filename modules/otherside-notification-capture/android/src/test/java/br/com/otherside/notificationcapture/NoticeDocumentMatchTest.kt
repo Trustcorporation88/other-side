@@ -42,6 +42,41 @@ class NoticeDocumentMatchTest {
   }
 
   @Test
+  fun `diagnostico 1030 LRM antes de 1 pagina nao quebra o nome`() {
+    // String exata do Diagnóstico 1.0.30 linha do aviso f5796c989b65 (U+200E).
+    val fromDevice = "📄 documento-2.pdf (\u200E1 página)"
+    assertEquals("documento-2.pdf", NoticeDocumentMatch.fileNameFromMessage(fromDevice))
+    assertEquals(
+      "documento-2.pdf",
+      NoticeDocumentMatch.cleanFileName("documento-2.pdf (\u200E1 página)"),
+    )
+    assertEquals(
+      "documento-2",
+      NoticeDocumentMatch.normalizeName("documento-2.pdf (\u200E1 página)"),
+    )
+    assertEquals("pdf", NoticeDocumentMatch.extensionOf("documento-2.pdf (\u200E1 página)"))
+    assertTrue(
+      NoticeDocumentMatch.namesMatch("documento-2.pdf (\u200E1 página)", "documento-2.pdf"),
+    )
+    assertTrue(
+      NoticeDocumentMatch.acceptsHit(
+        noticeFileName = "documento-2.pdf (\u200E1 página)",
+        hitName = "documento-2.pdf",
+        hitMoment = 1_700_000_060_000L,
+        noticeReceivedAt = 1_700_000_000_000L,
+        sameAccount = true,
+      ),
+    )
+    // Isolates / embeddings bidi também caem.
+    for (mark in listOf("\u200F", "\u202A", "\u202B", "\u202C", "\u202D", "\u202E", "\u2066", "\u2067", "\u2068", "\u2069")) {
+      assertEquals(
+        "documento-2.pdf",
+        NoticeDocumentMatch.fileNameFromMessage("📄 documento-2.pdf (${mark}1 página)"),
+      )
+    }
+  }
+
+  @Test
   fun `underscore e espaco normalizam iguais`() {
     assertTrue(
       NoticeDocumentMatch.namesMatch("Boleto 11_2026.pdf", "Boleto_11_2026.pdf"),

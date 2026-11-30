@@ -81,6 +81,15 @@ test('lê o nome do documento no aviso', () => {
   );
   assert.equal(documentNameFromMessage('📄 documento-2.pdf (1 página)'), 'documento-2.pdf');
   assert.equal(documentNameFromMessage('📄 documento-2.pdf (2 pages)'), 'documento-2.pdf');
+  // Diagnóstico 1.0.30: U+200E (LRM) entre "(" e "1" quebrava o strip do sufixo.
+  assert.equal(
+    documentNameFromMessage('📄 documento-2.pdf (\u200E1 página)'),
+    'documento-2.pdf',
+  );
+  assert.equal(
+    normalizeDocumentName('documento-2.pdf (\u200E1 página)'),
+    'documento-2',
+  );
 });
 
 test('nome do documento ignora underscore vs espaço e mantém o -2', () => {

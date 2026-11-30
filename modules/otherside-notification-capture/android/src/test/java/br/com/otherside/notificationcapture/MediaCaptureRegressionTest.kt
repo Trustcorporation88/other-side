@@ -330,4 +330,107 @@ class MediaCaptureRegressionTest {
     assertEquals("final-photo", updated?.messageId)
     assertEquals("final-photo", updated?.toMap()?.get("messageId"))
   }
+
+  @Test
+  fun `diagnostico 1030 foto saved sem messageId religa pelo indice`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    OtherSideNotificationStore.clear(context)
+    val at = 1_700_000_000_000L
+
+    assertTrue(
+      OtherSideNotificationStore.save(
+        context,
+        CapturedNotification(
+          id = "photo-16-15",
+          conversation = "Grupo",
+          sender = "Fulano",
+          message = "📷 Enviou uma foto",
+          receivedAt = at,
+          packageName = "com.whatsapp.w4b",
+          isDemo = false,
+          audioStatus = AudioAttachmentDiagnostics.SAVED,
+          attachmentKind = PreservedAudio.KIND_IMAGE,
+        ),
+      ),
+    )
+    assertTrue(
+      PreservedAudioStore.save(
+        context,
+        PreservedAudio(
+          id = "img-orphan",
+          sourceKey = "/storage/emulated/0/Pictures/WhatsApp/IMG-20261130-WA0123.jpg|217536",
+          fileName = "IMG-20261130-WA0123.jpg",
+          localPath = "/tmp/img-orphan.jpg",
+          sizeBytes = 217536,
+          sourcePackage = "com.whatsapp.w4b",
+          origin = PreservedAudio.ORIGIN_RECEIVED,
+          originalModifiedAt = at + 15_597,
+          preservedAt = at + 16_000,
+          kind = PreservedAudio.KIND_IMAGE,
+          messageId = "",
+        ),
+      ),
+    )
+
+    WhatsAppAudioPreserver.seekNoticeImages(
+      context,
+      listOf(NoticeImageMatch.Notice("com.whatsapp.w4b", at, "photo-16-15")),
+    )
+
+    assertEquals("photo-16-15", PreservedAudioStore.find(context, "img-orphan")?.messageId)
+  }
+
+  @Test
+  fun `stamp de foto nao rouba messageId de outro cartao`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    OtherSideNotificationStore.clear(context)
+    val at = 1_700_000_000_000L
+
+    assertTrue(
+      PreservedAudioStore.save(
+        context,
+        PreservedAudio(
+          id = "img-owned",
+          sourceKey = "/path/IMG-owned.jpg|100",
+          fileName = "IMG-owned.jpg",
+          localPath = "/tmp/owned.jpg",
+          sizeBytes = 100,
+          sourcePackage = "com.whatsapp",
+          origin = PreservedAudio.ORIGIN_RECEIVED,
+          originalModifiedAt = at + 1_000,
+          preservedAt = at + 1_000,
+          kind = PreservedAudio.KIND_IMAGE,
+          messageId = "owner-notice",
+        ),
+      ),
+    )
+    assertTrue(
+      OtherSideNotificationStore.save(
+        context,
+        CapturedNotification(
+          id = "thief-notice",
+          conversation = "Chat",
+          sender = "A",
+          message = "📷 Enviou uma foto",
+          receivedAt = at,
+          packageName = "com.whatsapp",
+          isDemo = false,
+          audioStatus = AudioAttachmentDiagnostics.NOT_PROVIDED,
+          attachmentKind = PreservedAudio.KIND_IMAGE,
+        ),
+      ),
+    )
+
+    WhatsAppAudioPreserver.seekNoticeImages(
+      context,
+      listOf(NoticeImageMatch.Notice("com.whatsapp", at, "thief-notice")),
+    )
+
+    assertEquals("owner-notice", PreservedAudioStore.find(context, "img-owned")?.messageId)
+    assertTrue(
+      PreservedAudioStore.getAll(context).none { it.messageId == "thief-notice" },
+    )
+  }
 }

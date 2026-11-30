@@ -267,10 +267,49 @@ internal object WhatsAppAudioPreserver {
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return emptyList()
     val relatives = CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS +
+      accountMediaRelativeRoots(base) +
       if (VIDEO_CAPTURE_ENABLED) VIDEO_RELATIVE_ROOTS else emptyList()
     return relatives
+      .distinct()
       .map { File(base, it) }
       .filter { it.isDirectory }
+  }
+
+  /**
+   * Contas secundárias do WhatsApp (ex.: accounts/1001) guardam mídia fora da pasta
+   * Media padrão — o Diagnóstico 1.0.30 mostrou IMG sob accounts/1001 no MediaStore.
+   */
+  private fun accountMediaRelativeRoots(base: File): List<String> {
+    val out = ArrayList<String>()
+    for (pkgDir in listOf(
+      "Android/media/com.whatsapp/WhatsApp/accounts",
+      "Android/media/com.whatsapp.w4b/WhatsApp Business/accounts",
+    )) {
+      val accounts = File(base, pkgDir)
+      if (!accounts.isDirectory) continue
+      val children = accounts.listFiles() ?: continue
+      for (account in children) {
+        if (!account.isDirectory) continue
+        val media = File(account, "Media")
+        if (!media.isDirectory) continue
+        for (sub in listOf(
+          "WhatsApp Images",
+          "WhatsApp Images/Private",
+          "WhatsApp Images/Sent",
+          "WhatsApp Documents",
+          "WhatsApp Documents/Private",
+          "WhatsApp Documents/Sent",
+          "WhatsApp Voice Notes",
+          "WhatsApp Audio",
+          "WhatsApp Video",
+        )) {
+          if (File(media, sub).isDirectory) {
+            out.add("$pkgDir/${account.name}/Media/$sub")
+          }
+        }
+      }
+    }
+    return out
   }
 
   /**
@@ -285,28 +324,22 @@ internal object WhatsAppAudioPreserver {
     val missingVideo = ArrayList<File>()
     roots.forEach { root ->
       runCatching {
-        root.walkTopDown()
-          .filter { it.isFile && includeInRecoveryScan(it, now) }
-          .forEach { file ->
-            if (isVideo(file.name)) {
-              if (!VIDEO_CAPTURE_ENABLED) return@forEach
-              sawVideo = true
-              // Antes só avisava o Drive: o FileObserver perdia o vídeo e a aba Fotos
-              // ficava sem o filtro Vídeos. Copia os recentes (até o teto de tamanho).
-              if (file.length() <= MAX_LIVE_VIDEO_BYTES &&
-                !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
-                !PreservedAudioStore.hasSameNameAndSize(
-                  context,
-                  file.name,
-                  file.length(),
-                  packageOf(file.absolutePath),
-                  originOf(file.absolutePath),
-                )
-              ) {
-                missingVideo.add(file)
-              }
-            } else if (
-              isMedia(file.name) &&
+        // Bounded: sort da árvore inteira de Images matava o worker (Android 17 / SM-S948B).
+        val newest = RecentMediaFiles.newest(
+          root = root,
+          limit = 200,
+          maxVisit = RecentMediaFiles.RECOVERY_MAX_VISIT_PER_ROOT,
+        ) { file ->
+          file.isFile && includeInRecoveryScan(file, now) && isAnyMedia(file.name)
+        }
+        if (newest.error != null) {
+          lastPreserverError = "scanExisting ${root.name}: ${newest.error}"
+        }
+        for (file in newest.files) {
+          if (isVideo(file.name)) {
+            if (!VIDEO_CAPTURE_ENABLED) continue
+            sawVideo = true
+            if (file.length() <= MAX_LIVE_VIDEO_BYTES &&
               !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
               !PreservedAudioStore.hasSameNameAndSize(
                 context,
@@ -316,9 +349,24 @@ internal object WhatsAppAudioPreserver {
                 originOf(file.absolutePath),
               )
             ) {
-              missingMedia.add(file)
+              missingVideo.add(file)
             }
+          } else if (
+            isMedia(file.name) &&
+            !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
+            !PreservedAudioStore.hasSameNameAndSize(
+              context,
+              file.name,
+              file.length(),
+              packageOf(file.absolutePath),
+              originOf(file.absolutePath),
+            )
+          ) {
+            missingMedia.add(file)
           }
+        }
+      }.onFailure { error ->
+        lastPreserverError = "scanExisting ${root.name}: ${RecentMediaFiles.formatError(error)}"
       }
     }
     if (sawVideo) notifyVideoReady()
@@ -1158,11 +1206,18 @@ internal object WhatsAppAudioPreserver {
 
   private fun seekStoredNoticeImages(context: Context) {
     val now = System.currentTimeMillis()
+    val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
     val notices = OtherSideNotificationStore.getAll(context).mapNotNull { record ->
       if (WhatsAppSystemNotice.isHiddenProgress(record)) return@mapNotNull null
       val imageNotice = record.attachmentKind == PreservedAudio.KIND_IMAGE ||
         NotificationVideo.isImageNotice(record.message)
-      if (!NoticeImageMatch.needsLookup(record.audioStatus, imageNotice, record.receivedAt, now)) {
+      if (!imageNotice) return@mapNotNull null
+      val linked = images.any { it.messageId == record.id }
+      if (linked) return@mapNotNull null
+      // Pendente normal, ou SAVED sem messageId (buraco do Diagnóstico 1.0.30).
+      if (!NoticeImageMatch.needsLookup(record.audioStatus, true, record.receivedAt, now) &&
+        record.audioStatus != AudioAttachmentDiagnostics.SAVED
+      ) {
         return@mapNotNull null
       }
       NoticeImageMatch.Notice(record.packageName, record.receivedAt, record.id)
@@ -1177,52 +1232,56 @@ internal object WhatsAppAudioPreserver {
     if (notices.isEmpty()) return
     // A varredura de pastas / MediaStore (start) já copia; aqui só carimbamos o índice.
     stampPendingImagesFromIndex(context)
+    val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
     for (notice in notices) {
-      if (OtherSideNotificationStore.getAll(context)
-          .firstOrNull { it.id == notice.id }?.audioStatus == AudioAttachmentDiagnostics.SAVED
-      ) {
-        continue
-      }
-      // Força uma cópia rápida das pastas de imagem próximas ao horário do aviso.
+      val linked = images.any { it.messageId == notice.id }
+      if (linked) continue
+      // Força uma cópia rápida das pastas de imagem próximas ao horário do aviso
+      // (também para SAVED sem messageId — Diagnóstico 1.0.30).
       copyRecentImagesNear(context, notice)
       stampPendingImagesFromIndex(context)
     }
   }
 
   private fun copyRecentImagesNear(context: Context, notice: NoticeImageMatch.Notice) {
-    if (!isSupported()) return
+    if (!isSupported() && !canReadMediaImages(context)) return
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return
     val start = notice.receivedAt - NoticeImageMatch.BEFORE_MS
     val end = notice.receivedAt + NoticeImageMatch.LATER_AFTER_MS
     val account = NoticeImageMatch.accountOf(notice.packageName)
-    val roots = CANDIDATE_RELATIVE_ROOTS
+    val roots = (CANDIDATE_RELATIVE_ROOTS + accountMediaRelativeRoots(base))
       .filter { it.contains("Images", ignoreCase = true) }
+      .distinct()
       .map { File(base, it) }
       .filter { it.isDirectory }
     for (root in roots) {
       runCatching {
-        root.walkTopDown()
-          .filter { it.isFile && isImage(it.name) && it.length() > 0L }
-          .filter { packageOf(it.absolutePath).let { pkg -> NoticeImageMatch.accountOf(pkg) == account } }
-          .filter { file ->
-            fileTimeStamps(file).any { it in start..end } ||
-              (file.lastModified() in start..end)
+        val newest = RecentMediaFiles.newest(
+          root = root,
+          limit = 80,
+          maxVisit = RecentMediaFiles.RECOVERY_MAX_VISIT_PER_ROOT,
+        ) { file ->
+          file.isFile && isImage(file.name) && file.length() > 0L &&
+            NoticeImageMatch.accountOf(packageOf(file.absolutePath)) == account
+        }
+        for (file in newest.files) {
+          val inWindow = fileTimeStamps(file).any { it in start..end } ||
+            (file.lastModified() in start..end)
+          if (!inWindow) continue
+          if (!PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
+            !PreservedAudioStore.hasSameNameAndSize(
+              context,
+              file.name,
+              file.length(),
+              packageOf(file.absolutePath),
+              originOf(file.absolutePath),
+            )
+          ) {
+            preserve(context, file)
           }
-          .forEach { file ->
-            if (!PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
-              !PreservedAudioStore.hasSameNameAndSize(
-                context,
-                file.name,
-                file.length(),
-                packageOf(file.absolutePath),
-                originOf(file.absolutePath),
-              )
-            ) {
-              preserve(context, file)
-            }
-            stampPendingImageForFile(context, file)
-          }
+          stampPendingImageForFile(context, file)
+        }
       }
     }
   }
@@ -1248,19 +1307,33 @@ internal object WhatsAppAudioPreserver {
     val existing = PreservedAudioStore.findByNameAndSize(context, file.name, file.length(), pkg, origin)
       ?: PreservedAudioStore.getAll(context).firstOrNull { it.sourceKey == sourceKey(file) }
       ?: return
+    if (existing.messageId.isNotBlank() && existing.messageId != notice.id) return
     stampImageNoticeSaved(context, notice, existing)
   }
 
-  /** Religa cartões de foto já no índice (cópia sem messageId). */
+  /**
+   * Religa cartões de foto já no índice (cópia sem messageId).
+   * Diagnóstico 1.0.30: vários avisos `status=saved` com `linked=-` — o early-exit
+   * em SAVED retirava o pendente sem carimbar messageId. Agora só sai se já houver
+   * mídia com messageId == notice.id; e não sobrescreve messageId alheio.
+   */
   private fun stampPendingImagesFromIndex(context: Context) {
     val pending = synchronized(lock) { pendingNoticeImages.toList() }.ifEmpty {
       val now = System.currentTimeMillis()
       OtherSideNotificationStore.getAll(context).mapNotNull { record ->
         val imageNotice = record.attachmentKind == PreservedAudio.KIND_IMAGE ||
           NotificationVideo.isImageNotice(record.message)
-        if (!NoticeImageMatch.needsLookup(record.audioStatus, imageNotice, record.receivedAt, now)) {
+        if (!imageNotice) return@mapNotNull null
+        val linked = PreservedAudioStore.getAll(context).any {
+          it.kind == PreservedAudio.KIND_IMAGE && it.messageId == record.id
+        }
+        if (linked) return@mapNotNull null
+        if (!NoticeImageMatch.needsLookup(record.audioStatus, true, record.receivedAt, now) &&
+          record.audioStatus != AudioAttachmentDiagnostics.SAVED
+        ) {
           return@mapNotNull null
         }
+        // SAVED sem messageId (buraco do 1.0.30) ou ainda pendente: tenta religar.
         NoticeImageMatch.Notice(record.packageName, record.receivedAt, record.id)
       }
     }
@@ -1268,15 +1341,24 @@ internal object WhatsAppAudioPreserver {
     val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
     val used = HashSet<String>()
     for (notice in pending.sortedBy { it.receivedAt }) {
-      if (OtherSideNotificationStore.getAll(context)
-          .firstOrNull { it.id == notice.id }?.audioStatus == AudioAttachmentDiagnostics.SAVED
-      ) {
+      val alreadyLinked = images.any { it.messageId == notice.id }
+      if (alreadyLinked) {
+        val status = OtherSideNotificationStore.getAll(context)
+          .firstOrNull { it.id == notice.id }?.audioStatus
+        if (status != AudioAttachmentDiagnostics.SAVED) {
+          OtherSideNotificationStore.updateAudioStatus(
+            context,
+            notice.id,
+            AudioAttachmentDiagnostics.SAVED,
+          )?.let { OtherSideNotificationCaptureModule.getInstance()?.emitNotification(it) }
+        }
         synchronized(lock) { pendingNoticeImages.removeAll { it.id == notice.id } }
         continue
       }
       val account = NoticeImageMatch.accountOf(notice.packageName)
       val match = images
         .filter { it.id !in used }
+        .filter { it.messageId.isBlank() || it.messageId == notice.id }
         .filter { NoticeImageMatch.accountOf(it.sourcePackage) == account }
         .filter { it.origin != PreservedAudio.ORIGIN_SENT }
         .filter {
@@ -1303,6 +1385,8 @@ internal object WhatsAppAudioPreserver {
     notice: NoticeImageMatch.Notice,
     media: PreservedAudio,
   ) {
+    // Não rouba messageId de outro cartão (causava saved + linked=- no Diagnóstico).
+    if (media.messageId.isNotBlank() && media.messageId != notice.id) return
     val stamped = media.copy(
       messageId = notice.id.ifBlank { media.messageId },
       originalModifiedAt = if (notice.receivedAt > 0L) notice.receivedAt else media.originalModifiedAt,
@@ -1507,7 +1591,9 @@ internal object WhatsAppAudioPreserver {
   private fun documentFoldersReadable(): Boolean {
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return false
-    return DOCUMENT_RELATIVE_ROOTS.any { File(base, it).isDirectory }
+    return (DOCUMENT_RELATIVE_ROOTS + accountMediaRelativeRoots(base).filter {
+      it.contains("Documents", ignoreCase = true)
+    }).any { File(base, it).isDirectory }
   }
 
   private data class DocumentHit(val file: File?, val contentUri: String?, val name: String, val size: Long, val moment: Long)
@@ -1521,35 +1607,44 @@ internal object WhatsAppAudioPreserver {
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory()
     if (base != null) {
-      val roots = (DOCUMENT_RELATIVE_ROOTS + DOWNLOAD_DOCUMENT_RELATIVE_ROOTS)
+      val roots = (
+        DOCUMENT_RELATIVE_ROOTS +
+          DOWNLOAD_DOCUMENT_RELATIVE_ROOTS +
+          accountMediaRelativeRoots(base).filter { it.contains("Documents", ignoreCase = true) }
+        )
+        .distinct()
         .map { File(base, it) }
         .filter { it.isDirectory }
       for (root in roots) {
         runCatching {
-          root.walkTopDown()
-            .filter { it.isFile && isDocument(it.name) && it.length() > 0L }
-            .forEach { file ->
-              val moment = recoveryStamp(file)
-              val useful = notices.any { notice ->
-                NoticeDocumentMatch.acceptsHit(
-                  noticeFileName = notice.fileName,
-                  hitName = file.name,
-                  hitMoment = moment,
-                  noticeReceivedAt = notice.receivedAt,
-                  sameAccount = accountMatchesPath(notice.packageName, file.absolutePath),
-                )
-              }
-              if (!useful) return@forEach
-              hits.add(
-                DocumentHit(
-                  file = file,
-                  contentUri = null,
-                  name = file.name,
-                  size = file.length(),
-                  moment = moment,
-                ),
+          // Bounded: Documents costuma ser pequeno, mas accounts/{id}/Media pode crescer.
+          val newest = RecentMediaFiles.newest(
+            root = root,
+            limit = 400,
+            maxVisit = RecentMediaFiles.DEFAULT_MAX_VISIT,
+          ) { it.isFile && isDocument(it.name) && it.length() > 0L }
+          for (file in newest.files) {
+            val moment = recoveryStamp(file)
+            val useful = notices.any { notice ->
+              NoticeDocumentMatch.acceptsHit(
+                noticeFileName = notice.fileName,
+                hitName = file.name,
+                hitMoment = moment,
+                noticeReceivedAt = notice.receivedAt,
+                sameAccount = accountMatchesPath(notice.packageName, file.absolutePath),
               )
             }
+            if (!useful) continue
+            hits.add(
+              DocumentHit(
+                file = file,
+                contentUri = null,
+                name = file.name,
+                size = file.length(),
+                moment = moment,
+              ),
+            )
+          }
         }
       }
     }
@@ -1589,7 +1684,8 @@ internal object WhatsAppAudioPreserver {
     val out = ArrayList<DocumentHit>()
     // Busca pelo nome citado (e variantes "nome (1).ext"): não depende do teto de 400 linhas.
     for (notice in notices) {
-      val exact = notice.fileName.trim()
+      // stripInvisible + page suffix: reforça se o Notice veio com nome poluído.
+      val exact = NoticeDocumentMatch.cleanFileName(notice.fileName)
       if (exact.isEmpty()) continue
       val stem = exact.substringBeforeLast('.', exact)
       val ext = NoticeDocumentMatch.extensionOf(exact)
@@ -2353,9 +2449,14 @@ internal object WhatsAppAudioPreserver {
     return digest.joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
   }
 
-  /** Pastas que o Diagnóstico lista (Documents / Images / Audio / Voice Notes + Private/Sent). */
-  fun diagnosticRelativeRoots(): List<String> =
-    (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + DOWNLOAD_DOCUMENT_RELATIVE_ROOTS).distinct()
+  /** Pastas que o Diagnóstico lista (Documents / Images / Audio / Voice Notes + Private/Sent + accounts). */
+  fun diagnosticRelativeRoots(): List<String> {
+    @Suppress("DEPRECATION")
+    val base = Environment.getExternalStorageDirectory()
+    val accounts = if (base != null) accountMediaRelativeRoots(base) else emptyList()
+    return (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + DOWNLOAD_DOCUMENT_RELATIVE_ROOTS + accounts)
+      .distinct()
+  }
 
   fun diagnosticFileStamps(file: File): LongArray = fileTimeStamps(file)
 

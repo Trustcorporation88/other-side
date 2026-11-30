@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, AppState, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 import { useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -13,12 +13,20 @@ import {
   openNotificationSettings,
   requestAllFilesAccess,
   requestGalleryAccess,
+  shareMediaDiagnosticFile,
   startAudioPreservation,
   type VideoAccessStatus,
 } from '@otherside/notification-capture';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
 import { useDriveBackup } from '@/hooks/useDriveBackup';
 import { AUDIT_LABEL, percentOnDrive } from '@/lib/backupAudit';
+import {
+  ensureFolder,
+  ensureSubFolder,
+  getAccessToken,
+  isDriveConnected,
+  uploadLocalFile,
+} from '@/lib/googleDrive';
 
 const colors = {
   navy: '#071527',
@@ -93,7 +101,7 @@ export default function SettingsScreen() {
         <MediaPermissionsCard nativeAvailable={nativeAvailable} />
 
         <Text style={styles.sectionLabel}>SUPORTE</Text>
-        <DiagnosticCard nativeAvailable={nativeAvailable} />
+        <DiagnosticCard nativeAvailable={nativeAvailable} driveConnected={drive.connected} />
 
         <Text style={styles.sectionLabel}>BACKUP</Text>
         <DriveBackupCard drive={drive} />
@@ -129,7 +137,13 @@ export default function SettingsScreen() {
   );
 }
 
-function DiagnosticCard({ nativeAvailable }: { nativeAvailable: boolean }) {
+function DiagnosticCard({
+  nativeAvailable,
+  driveConnected,
+}: {
+  nativeAvailable: boolean;
+  driveConnected: boolean;
+}) {
   const [busy, setBusy] = useState(false);
 
   async function shareDiagnostic() {
@@ -146,16 +160,54 @@ function DiagnosticCard({ nativeAvailable }: { nativeAvailable: boolean }) {
       const version = Constants.expoConfig?.version ?? '0';
       const versionCode = Number(Constants.expoConfig?.android?.versionCode ?? 0);
       const report = await buildMediaDiagnosticReport(version, versionCode);
-      if (!report.trim()) {
+      if (!report?.path) {
         Alert.alert('Diagnóstico indisponível', 'Não foi possível montar o relatório neste aparelho.');
         return;
       }
-      await Share.share({
-        message: report,
-        title: 'OtherSide Diagnóstico',
-      });
+
+      let driveMessage = 'Drive: não conectado (só o compartilhar do Android).';
+      if (driveConnected && isDriveConnected()) {
+        const token = await getAccessToken();
+        if (!token) {
+          driveMessage = 'Drive: falha ao obter token.';
+        } else {
+          const rootId = await ensureFolder(token);
+          const folderId = rootId ? await ensureSubFolder(token, rootId, 'Diagnóstico') : null;
+          if (!folderId) {
+            driveMessage = 'Drive: não criou a pasta OtherSide/Diagnóstico.';
+          } else {
+            const fileName = report.path.split('/').pop() || 'otherside-diagnostico.txt';
+            const driveId = await uploadLocalFile(token, {
+              fileUri: report.uri,
+              name: fileName,
+              mimeType: 'text/plain',
+              folderId,
+              appId: `diagnostic:${fileName}`,
+            });
+            driveMessage = driveId
+              ? 'Drive: enviado para OtherSide/Diagnóstico.'
+              : 'Drive: falha no envio do arquivo.';
+          }
+        }
+      }
+
+      const shared = shareMediaDiagnosticFile(report.path);
+      const completeness = report.complete
+        ? `Completo (${report.sections} seções, ${report.bytes} bytes).`
+        : `Incompleto ou com erro (${report.sections} seções, ${report.errors} erros, ${report.bytes} bytes). Confira se o texto termina com "== FIM ==".`;
+
+      Alert.alert(
+        shared ? 'Diagnóstico pronto' : 'Arquivo gerado',
+        [
+          completeness,
+          driveMessage,
+          shared
+            ? 'Escolha WhatsApp, e-mail ou outra app no compartilhar (anexo .txt).'
+            : 'Não abriu o compartilhar. O arquivo ficou no cache do app; tente de novo ou use o Drive.',
+        ].join('\n\n'),
+      );
     } catch (_error) {
-      Alert.alert('Falha ao compartilhar', 'Tente de novo em alguns segundos.');
+      Alert.alert('Falha ao gerar', 'Tente de novo em alguns segundos.');
     } finally {
       setBusy(false);
     }
@@ -169,13 +221,13 @@ function DiagnosticCard({ nativeAvailable }: { nativeAvailable: boolean }) {
         </View>
         <View style={styles.cardHeaderCopy}>
           <Text style={styles.cardTitle}>Diagnóstico</Text>
-          <Text style={styles.cardSubtitle}>Relatório para suporte</Text>
+          <Text style={styles.cardSubtitle}>Arquivo .txt + Drive</Text>
         </View>
       </View>
       <Text style={styles.cardDescription}>
-        Gera um texto com versão, permissões, pastas do WhatsApp, MediaStore, avisos recentes e
-        estado da captura — sem mensagens completas, telefones ou tokens. Envie pelo WhatsApp, Drive
-        ou e-mail.
+        Gera um arquivo com versão, permissões, pastas do WhatsApp, MediaStore, avisos e estado da
+        captura — sem mensagens completas, telefones ou tokens. Compartilha como anexo e, se o Drive
+        estiver conectado, envia para OtherSide/Diagnóstico.
       </Text>
       <Pressable
         accessibilityRole="button"

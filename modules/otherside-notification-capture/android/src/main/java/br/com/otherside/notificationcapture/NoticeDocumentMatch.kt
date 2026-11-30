@@ -37,6 +37,12 @@ internal object NoticeDocumentMatch {
   )
   /** Só o contador de cópia do WhatsApp: "arquivo (1).pdf", não o "-2" de "documento-2.pdf". */
   private val COPY_COUNTER = Regex("""\s*\(\d+\)$""")
+  /**
+   * Controles bidi/invisíveis que o WhatsApp injeta no texto do aviso
+   * (diagnóstico 1.0.30: U+200E antes de "1 página" quebrava o strip do sufixo).
+   * Inclui LRM/RLM, LRE/RLE/PDF/LRO/RLO e isolates LRI/RLI/FSI/PDI.
+   */
+  private val INVISIBLE = Regex("[\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u200B\uFEFF]")
 
   data class Notice(
     val packageName: String,
@@ -48,9 +54,16 @@ internal object NoticeDocumentMatch {
   fun accountOf(packageName: String): String =
     if (packageName == "com.whatsapp.w4b") "com.whatsapp.w4b" else "com.whatsapp"
 
+  /** Remove LRM/RLM e demais bidi invisíveis antes de parsear / comparar nomes. */
+  fun stripInvisible(value: String): String = value.replace(INVISIBLE, "")
+
+  /** Nome de arquivo limpo: sem bidi e sem sufixo " (1 página)" — mantém capitalização e extensão. */
+  fun cleanFileName(name: String): String =
+    stripInvisible(name).replace(PAGE_SUFFIX, "").trim()
+
   /** Corpo sem o "Fulano: " que o WhatsApp põe nas mensagens de grupo. */
   fun bodyOf(message: String): String {
-    val latest = message.lineSequence().lastOrNull()?.trim().orEmpty()
+    val latest = stripInvisible(message).lineSequence().lastOrNull()?.trim().orEmpty()
     if (latest.isEmpty()) return ""
     val colon = latest.indexOf(": ")
     if (colon in 1..59) {
@@ -66,11 +79,11 @@ internal object NoticeDocumentMatch {
   fun messageForDedup(message: String): String {
     val body = bodyOf(message)
     if (!DOC_EMOJI.containsMatchIn(body) && !DOC_LABEL.matches(body.trim())) {
-      return message
+      return stripInvisible(message)
     }
     val stripped = body.replace(PAGE_SUFFIX, "").trim()
-    if (stripped == body) return message
-    val latest = message.lineSequence().lastOrNull()?.trim().orEmpty()
+    if (stripped == body) return stripInvisible(message)
+    val latest = stripInvisible(message).lineSequence().lastOrNull()?.trim().orEmpty()
     val colon = latest.indexOf(": ")
     return if (colon in 1..59 && !MEDIA_PREFIX.matches(latest.substring(0, colon).trim())) {
       latest.substring(0, colon + 2) + stripped
@@ -96,7 +109,7 @@ internal object NoticeDocumentMatch {
    * Mantém o "-2" de nomes reais ("documento-2.pdf"); só tira contador entre parênteses.
    */
   fun normalizeName(name: String): String =
-    name
+    stripInvisible(name)
       .trim()
       .lowercase(Locale.ROOT)
       .replace(PAGE_SUFFIX, "")
@@ -112,11 +125,14 @@ internal object NoticeDocumentMatch {
     return a.isNotEmpty() && a == b
   }
 
-  /** Extensão minúscula ("pdf") ou vazio. */
+  /** Extensão minúscula ("pdf") ou vazio — ignora sufixo de página / bidi. */
   fun extensionOf(name: String): String {
-    val dot = name.lastIndexOf('.')
-    if (dot < 0 || dot == name.lastIndex) return ""
-    return name.substring(dot + 1).lowercase(Locale.ROOT)
+    val cleaned = cleanFileName(name)
+    val dot = cleaned.lastIndexOf('.')
+    if (dot < 0 || dot == cleaned.lastIndex) return ""
+    val ext = cleaned.substring(dot + 1).lowercase(Locale.ROOT)
+    // Só letras/dígitos: evita "pdf (1 página)" se o strip falhar.
+    return if (ext.matches(Regex("^[a-z0-9]{1,5}$"))) ext else ""
   }
 
   /**
