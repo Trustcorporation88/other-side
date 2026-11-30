@@ -302,9 +302,15 @@ export default function MessagesScreen() {
                     </View>
                   ) : mediaKind === 'video' && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
+                  ) : mediaKind && notification.audioStatus === 'saved' && !mediaId ? (
+                    <Text style={styles.mediaMissing}>
+                      Mídia preservada — abra na aba {mediaKind === 'audio' ? 'Áudios' : 'Fotos'}.
+                    </Text>
                   ) : mediaKind && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>
-                      Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).
+                      {notification.attachmentKind
+                        ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos e, em Ajustes, as permissões de arquivos e de fotos/vídeos.'
+                        : 'Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).'}
                     </Text>
                   ) : mediaKind && !mediaId ? (
                     <Text style={styles.mediaMissing}>

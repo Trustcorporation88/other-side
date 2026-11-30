@@ -35,7 +35,9 @@ A captura real exigirá um build Android customizado com prebuild ou EAS. O Expo
 
 ## Gerar e instalar o APK
 
-O APK de uso no aparelho é o **release**: ele leva o JavaScript dentro do pacote e abre sem o Metro. É preciso Node.js 22, JDK 17 e o Android SDK. Na primeira vez o `prebuild` cria a pasta `android/` (ela não vai para o git).
+O APK de uso no aparelho é o **release**: ele leva o JavaScript dentro do pacote e abre sem o Metro. É preciso Node.js 22, JDK 17 e o Android SDK. A pasta `android/` **não vai para o git**.
+
+### Primeira vez (ou se `android/` não existir)
 
 ```bash
 npm ci
@@ -43,6 +45,18 @@ npx expo prebuild --platform android --no-install
 cd android
 ./gradlew :app:assembleRelease
 ```
+
+### Já tem `android/` (Windows / build habitual)
+
+Não precisa rodar `prebuild` de novo. Depois do `git pull`:
+
+```bash
+npm ci
+cd android
+.\gradlew.bat :app:assembleRelease
+```
+
+O Manifest Merger do Gradle incorpora o `AndroidManifest.xml` do módulo `otherside-notification-capture` (serviço de notificações + `READ_MEDIA_*` + `MANAGE_EXTERNAL_STORAGE`) mesmo sem re-gerar o `android/`. O `npm ci` / `npm install` é obrigatório para atualizar a cópia local do módulo.
 
 O arquivo fica em `android/app/build/outputs/apk/release/app-release.apk`. Para instalar por cima da versão anterior, com o aparelho em depuração USB:
 
@@ -52,7 +66,7 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 
 A assinatura é a chave de teste que o Expo gera no prebuild. Serve para uso privado neste aparelho. Não é assinatura de loja e não deve ir para o Google Play. Se o `adb install` recusar o pacote, desinstale a versão antiga assinada com outra chave e instale de novo (isso apaga o histórico local do app).
 
-Depois de instalar: abra **Ajustes**, conecte o Google Drive e conceda **fotos e vídeos**. O backup da câmera começa no Wi-Fi. **Enviar fotos existentes agora** manda o que já está em `DCIM/Camera`. Fotos novas seguem sozinhas, em segundo plano, enquanto o Android deixar a tarefa rodar (o sistema pode atrasar; não é um horário fixo).
+Depois de instalar: abra **Ajustes** e confira o card **Acesso a fotos, áudios e vídeos** — autorize **Acesso a todos os arquivos** e **Permitir tudo** em fotos/vídeos (não só “algumas fotos”). Também confirme a captura de notificações. O Google Drive é opcional para backup. **Enviar fotos existentes agora** manda o que já está em `DCIM/Camera`. Fotos novas seguem sozinhas, em segundo plano, enquanto o Android deixar a tarefa rodar (o sistema pode atrasar; não é um horário fixo).
 
 ## Permissões Android
 

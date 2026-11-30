@@ -321,6 +321,22 @@ test('vídeo encaminhado com data antiga no nome ainda liga pelo horário sem me
   assert.equal(links.mediaByMessage.get('m-fwd'), 'fwd-vid');
 });
 
+test('foto e áudio com messageId direto aparecem ligados no cartão mesmo sem emoji no texto', () => {
+  const photo = message('m-caption-photo', 'olha isso', 0, { attachmentKind: 'image' });
+  const voice = message('m-caption-audio', 'ouve', 1, {
+    sender: 'Caio',
+    conversation: 'Caio',
+    attachmentKind: 'audio',
+  });
+  const photoFile = media('p1', 'foto-aviso.jpg', 'image', 0, { messageId: 'm-caption-photo' });
+  const audioFile = media('a1', 'voz-aviso.opus', 'audio', 1, { messageId: 'm-caption-audio' });
+  const links = linkMessagesToMedia([photo, voice], [photoFile, audioFile]);
+  assert.equal(links.mediaByMessage.get('m-caption-photo'), 'p1');
+  assert.equal(links.mediaByMessage.get('m-caption-audio'), 'a1');
+  assert.equal(messageMediaKind(photo.message, photo.attachmentKind), 'image');
+  assert.equal(messageMediaKind(voice.message, voice.attachmentKind), 'audio');
+});
+
 test('mesma mídia enviada do Business para o Pessoal liga cada uma na sua conta', () => {
   const bizOutgoing = message('biz-out', 'Vídeo', 0, {
     packageName: 'com.whatsapp.w4b',

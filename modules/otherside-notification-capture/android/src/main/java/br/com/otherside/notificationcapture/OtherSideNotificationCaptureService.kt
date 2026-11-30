@@ -92,14 +92,6 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
           fallbackText = fallbackText,
         ) ?: continue
         val id = if (kept.message == notice.message) draftId else NotificationContent.idFor(sbn.packageName, sbn.key, kept)
-        if (id != draftId) {
-          if (videoSave is VideoSave.Saved) {
-            WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, videoSave.media.id, id)
-          }
-          if (savedAudio != null) {
-            WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, savedAudio.id, id)
-          }
-        }
         val mimeLower = kept.mimeType.substringBefore(';').trim().lowercase()
         val declaredVideo = savedVideo || NotificationVideo.isVideoNotice(kept.message) ||
           mimeLower.startsWith("video/")
@@ -112,10 +104,23 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         )
         val declaredDocument = !declaredVideo && !declaredAudio && !declaredImage &&
           NotificationVideo.isDocumentNotice(kept.message)
-        if (declaredImage && !WhatsAppAudioPreserver.isSupported() && kept.dataUri.isNotBlank()) {
+        // Sempre tenta a URI do aviso (com ou sem MANAGE_EXTERNAL_STORAGE): o FileObserver
+        // das pastas pode perder eventos no FUSE, e a cópia imediata leva messageId no índice.
+        val savedImage = if (declaredImage && kept.dataUri.isNotBlank()) {
           WhatsAppAudioPreserver.saveNotificationImage(this, sbn.packageName, id, kept)
+        } else {
+          null
         }
-        if ((declaredAudio && !copiedAudio) || declaredImage || declaredDocument) {
+        if (videoSave is VideoSave.Saved) {
+          WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, videoSave.media.id, id)
+        }
+        if (savedAudio != null) {
+          WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, savedAudio.id, id)
+        }
+        if (savedImage != null) {
+          WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, savedImage.id, id)
+        }
+        if ((declaredAudio && !copiedAudio) || (declaredImage && savedImage == null) || declaredDocument) {
           needMediaScan = true
         }
         val built = CapturedNotification(
@@ -127,7 +132,7 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
           packageName = sbn.packageName,
           isDemo = false,
           audioStatus = when {
-            copiedAudio || savedVideo -> AudioAttachmentDiagnostics.SAVED
+            copiedAudio || savedVideo || savedImage != null -> AudioAttachmentDiagnostics.SAVED
             videoSave is VideoSave.Unreadable && declaredVideo -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
             declaredVideo && videoSave != null -> AudioAttachmentDiagnostics.NOT_PROVIDED
             notice.singleFallback || keptMentionsAudio ->
