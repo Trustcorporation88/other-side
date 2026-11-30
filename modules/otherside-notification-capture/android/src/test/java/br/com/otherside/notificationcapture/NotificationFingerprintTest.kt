@@ -112,7 +112,7 @@ class NotificationFingerprintTest {
   }
 
   @Test
-  fun `documento com e sem pagina colapsa; foto nao usa messageForDedup`() {
+  fun `documento com e sem pagina colapsa e foto nao usa messageForDedup`() {
     val withPage = NotificationFingerprint.dedupKey(
       "com.whatsapp.w4b",
       "FR 0223",
