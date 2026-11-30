@@ -109,7 +109,20 @@ type NativeModule = {
   getOriginalMediaUri?: (id: string) => string | null;
   deletePreservedAudio: (id: string) => void;
   clearPreservedAudios: () => void;
-  buildMediaDiagnosticReport?: (appVersion: string, versionCode: number) => Promise<string>;
+  buildMediaDiagnosticReport?: (
+    appVersion: string,
+    versionCode: number
+  ) => Promise<MediaDiagnosticReportResult | string>;
+  shareMediaDiagnosticFile?: (path: string) => boolean;
+};
+
+export type MediaDiagnosticReportResult = {
+  path: string;
+  uri: string;
+  bytes: number;
+  sections: number;
+  complete: boolean;
+  errors: number;
 };
 
 const nativeModule = (() => {
@@ -400,16 +413,35 @@ export function addAudioPreservedListener(listener: (audio: PreservedAudio) => v
   }
 }
 
-/** Relatório texto-plano para compartilhar (Diagnóstico em Ajustes). */
+/** Gera o Diagnóstico em arquivo no cache (não devolve o texto pelo bridge). */
 export async function buildMediaDiagnosticReport(
   appVersion: string,
   versionCode: number
-): Promise<string> {
+): Promise<MediaDiagnosticReportResult | null> {
   try {
     const build = nativeModule?.buildMediaDiagnosticReport;
-    if (!build) return '';
-    return (await build(appVersion, versionCode)) || '';
+    if (!build) return null;
+    const raw = await build(appVersion, versionCode);
+    if (!raw || typeof raw === 'string') return null;
+    if (typeof raw.path !== 'string' || !raw.path) return null;
+    return {
+      path: raw.path,
+      uri: typeof raw.uri === 'string' ? raw.uri : `file://${raw.path}`,
+      bytes: Number(raw.bytes) || 0,
+      sections: Number(raw.sections) || 0,
+      complete: Boolean(raw.complete),
+      errors: Number(raw.errors) || 0,
+    };
   } catch (_error) {
-    return '';
+    return null;
+  }
+}
+
+/** Abre o share sheet com o .txt como anexo (FileProvider), não como EXTRA_TEXT. */
+export function shareMediaDiagnosticFile(path: string): boolean {
+  try {
+    return nativeModule?.shareMediaDiagnosticFile?.(path) ?? false;
+  } catch (_error) {
+    return false;
   }
 }

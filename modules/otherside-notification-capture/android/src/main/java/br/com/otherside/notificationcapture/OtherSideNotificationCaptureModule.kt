@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
@@ -231,9 +232,34 @@ class OtherSideNotificationCaptureModule : Module() {
     }
 
     AsyncFunction("buildMediaDiagnosticReport") Coroutine { appVersion: String, versionCode: Int ->
-      val context = appContext.reactContext ?: return@Coroutine ""
+      val context = appContext.reactContext ?: return@Coroutine emptyMap<String, Any>()
       withContext(Dispatchers.IO) {
-        MediaDiagnosticReport.build(context, appVersion, versionCode)
+        MediaDiagnosticReport.buildToFile(context, appVersion, versionCode).toMap()
+      }
+    }
+
+    Function("shareMediaDiagnosticFile") { path: String ->
+      val activity = appContext.currentActivity ?: return@Function false
+      val file = File(path)
+      if (!file.isFile || file.length() <= 0L) return@Function false
+      // Mesmo FileProvider do expo-file-system (cacheDir permitido).
+      val uri = FileProvider.getUriForFile(
+        activity,
+        "${activity.packageName}.FileSystemFileProvider",
+        file,
+      )
+      val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, "OtherSide Diagnóstico")
+        clipData = android.content.ClipData.newUri(activity.contentResolver, file.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      try {
+        activity.startActivity(Intent.createChooser(send, "OtherSide Diagnóstico"))
+        true
+      } catch (_: Exception) {
+        false
       }
     }
   }

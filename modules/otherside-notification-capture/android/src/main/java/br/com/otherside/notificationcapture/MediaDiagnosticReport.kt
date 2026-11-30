@@ -8,104 +8,184 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Relatório texto-plano para o dono enviar (WhatsApp / Drive / e-mail).
- * Sem corpos de mensagem além do rótulo de mídia e do nome do arquivo,
- * sem telefones, sem tokens.
+ * Relatório texto-plano gravado em arquivo no cache — nunca devolvido inteiro pelo bridge JS
+ * (Share EXTRA_TEXT / serialização truncava ~4 KB no meio do listing de Images).
+ * Cada seção captura exceções e segue; o fim traz "== FIM ==" + contagem verificável.
  */
 internal object MediaDiagnosticReport {
   private const val NEWEST_FILES = 15
   private const val NOTICE_LIMIT = 30
   private const val MEDIASTORE_ROWS = 20
+  private const val DIR_NAME = "diagnostics"
 
   private val CLOCK = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).apply {
     timeZone = TimeZone.getDefault()
   }
+  private val FILE_STAMP = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply {
+    timeZone = TimeZone.getDefault()
+  }
 
-  fun build(context: Context, appVersion: String, versionCode: Int): String {
-    val sb = StringBuilder()
+  data class Result(
+    val path: String,
+    val bytes: Long,
+    val sections: Int,
+    val complete: Boolean,
+    val errors: Int,
+  ) {
+    fun toMap(): Map<String, Any> = mapOf(
+      "path" to path,
+      "uri" to "file://$path",
+      "bytes" to bytes,
+      "sections" to sections,
+      "complete" to complete,
+      "errors" to errors,
+    )
+  }
+
+  data class DiagnosticDocHit(
+    val name: String,
+    val moment: Long,
+    val sameAccount: Boolean,
+    val rejectReason: String,
+  )
+
+  fun buildToFile(context: Context, appVersion: String, versionCode: Int): Result {
     val now = System.currentTimeMillis()
-    sb.appendLine("OtherSide Diagnóstico")
-    sb.appendLine("gerado=${CLOCK.format(Date(now))}")
-    sb.appendLine("appVersion=$appVersion versionCode=$versionCode")
-    sb.appendLine("androidSdk=${Build.VERSION.SDK_INT} release=${Build.VERSION.RELEASE}")
-    sb.appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
-    sb.appendLine()
+    val dir = File(context.cacheDir, DIR_NAME).apply { mkdirs() }
+    val file = File(dir, "otherside-diagnostico-${FILE_STAMP.format(Date(now))}.txt")
+    var sections = 0
+    var errors = 0
+    var sawFim = false
 
-    appendPermissions(sb, context)
-    sb.appendLine()
-    appendRoots(sb, now)
-    sb.appendLine()
-    appendMediaStore(sb, context, now)
-    sb.appendLine()
-    appendNotices(sb, context, now)
-    sb.appendLine()
-    appendPreserverState(sb, context)
-    sb.appendLine()
-    appendPreservedIndex(sb, context)
-    return sb.toString().trimEnd() + "\n"
-  }
+    FileOutputStream(file).use { fos ->
+      OutputStreamWriter(fos, StandardCharsets.UTF_8).buffered().use { out ->
+        fun line(text: String) {
+          out.append(text)
+          out.append('\n')
+        }
 
-  private fun appendPermissions(sb: StringBuilder, context: Context) {
-    sb.appendLine("== Permissões ==")
-    sb.appendLine("notificationListener=${isListenerEnabled(context)}")
-    sb.appendLine("manageExternalStorage=${WhatsAppAudioPreserver.isSupported()}")
-    if (Build.VERSION.SDK_INT >= 33) {
-      sb.appendLine("READ_MEDIA_IMAGES=${granted(context, Manifest.permission.READ_MEDIA_IMAGES)}")
-      sb.appendLine("READ_MEDIA_AUDIO=${granted(context, Manifest.permission.READ_MEDIA_AUDIO)}")
-      sb.appendLine("READ_MEDIA_VIDEO=${granted(context, Manifest.permission.READ_MEDIA_VIDEO)}")
-    } else {
-      sb.appendLine(
-        "READ_EXTERNAL_STORAGE=${granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)}",
-      )
+        fun section(title: String, block: () -> Unit) {
+          try {
+            line("== $title ==")
+            block()
+            line("section_ok=$title")
+          } catch (error: Throwable) {
+            errors += 1
+            line("section_error=$title ${RecentMediaFiles.formatError(error)}")
+          }
+          sections += 1
+          out.flush()
+          runCatching { fos.fd.sync() }
+        }
+
+        line("OtherSide Diagnóstico")
+        line("gerado=${CLOCK.format(Date(now))}")
+        line("appVersion=$appVersion versionCode=$versionCode")
+        line("androidSdk=${Build.VERSION.SDK_INT} release=${Build.VERSION.RELEASE}")
+        line("device=${Build.MANUFACTURER} ${Build.MODEL}")
+        line("reportFile=${file.name}")
+        line("")
+
+        section("Permissões") {
+          line("notificationListener=${isListenerEnabled(context)}")
+          line("manageExternalStorage=${WhatsAppAudioPreserver.isSupported()}")
+          if (Build.VERSION.SDK_INT >= 33) {
+            line("READ_MEDIA_IMAGES=${granted(context, Manifest.permission.READ_MEDIA_IMAGES)}")
+            line("READ_MEDIA_AUDIO=${granted(context, Manifest.permission.READ_MEDIA_AUDIO)}")
+            line("READ_MEDIA_VIDEO=${granted(context, Manifest.permission.READ_MEDIA_VIDEO)}")
+          } else {
+            line("READ_EXTERNAL_STORAGE=${granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)}")
+          }
+          line("galleryAccess=${GalleryBackup.hasAccess(context)}")
+          line("videoAccess=${WhatsAppAudioPreserver.videoAccess(context)}")
+          line("videoCaptureEnabled=${WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED}")
+        }
+        line("")
+        section("Pastas candidatas") { appendRoots(line, now) }
+        line("")
+        section("MediaStore recente (WhatsApp / Business)") { appendMediaStore(line, context, now) }
+        line("")
+        section("Últimos avisos (~$NOTICE_LIMIT)") { appendNotices(line, context, now) }
+        line("")
+        section("FileObserver / recuperação") {
+          line(WhatsAppAudioPreserver.diagnosticState(context))
+        }
+        line("")
+        section("Índice preservado") { appendPreservedIndex(line, context) }
+
+        line("== FIM ==")
+        line("sections=$sections")
+        line("errors=$errors")
+        sawFim = true
+        out.flush()
+        runCatching { fos.fd.sync() }
+      }
     }
-    sb.appendLine("galleryAccess=${GalleryBackup.hasAccess(context)}")
-    sb.appendLine("videoAccess=${WhatsAppAudioPreserver.videoAccess(context)}")
-    sb.appendLine("videoCaptureEnabled=${WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED}")
+
+    file.appendText("finalBytes=${file.length()}\n", StandardCharsets.UTF_8)
+    return Result(
+      path = file.absolutePath,
+      bytes = file.length(),
+      sections = sections,
+      complete = sawFim && errors == 0,
+      errors = errors,
+    )
   }
 
-  private fun appendRoots(sb: StringBuilder, now: Long) {
-    sb.appendLine("== Pastas candidatas ==")
+  private fun appendRoots(line: (String) -> Unit, now: Long) {
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory()
     if (base == null) {
-      sb.appendLine("externalStorage=null")
+      line("externalStorage=null")
       return
     }
-    sb.appendLine("externalStorage=${base.absolutePath} canRead=${base.canRead()}")
+    line("externalStorage=${base.absolutePath} canRead=${base.canRead()}")
     for (relative in WhatsAppAudioPreserver.diagnosticRelativeRoots()) {
-      val dir = File(base, relative)
-      val exists = dir.isDirectory
-      sb.appendLine(
-        "root=$relative exists=$exists canRead=${if (exists) dir.canRead() else false}",
-      )
-      if (!exists || !dir.canRead()) continue
-      val files = runCatching {
-        dir.walkTopDown()
-          .filter { it.isFile && it.length() > 0L }
-          .sortedByDescending { it.lastModified() }
-          .take(NEWEST_FILES)
-          .toList()
-      }.getOrElse { emptyList() }
-      for (file in files) {
-        val stamps = WhatsAppAudioPreserver.diagnosticFileStamps(file)
-        val rel = file.absolutePath.removePrefix(base.absolutePath).trimStart('/')
-        sb.appendLine(
-          "  file=$rel size=${file.length()} mtime=${fmt(file.lastModified())} " +
-            "stamps=${stamps.joinToString(",") { fmt(it) }} " +
-            "inWindow=${WhatsAppAudioPreserver.includeInRecoveryScan(file, now)}",
-        )
+      try {
+        val dir = File(base, relative)
+        val exists = dir.isDirectory
+        line("root=$relative exists=$exists canRead=${if (exists) dir.canRead() else false}")
+        if (!exists || !dir.canRead()) continue
+        val newest = RecentMediaFiles.newest(
+          root = dir,
+          limit = NEWEST_FILES,
+          maxVisit = RecentMediaFiles.DEFAULT_MAX_VISIT,
+        ) { it.isFile && it.length() > 0L }
+        if (newest.truncated) {
+          line("  walk_truncated=true visited=${newest.visited} maxVisit=${RecentMediaFiles.DEFAULT_MAX_VISIT}")
+        }
+        if (newest.error != null) {
+          line("  walk_error=${newest.error}")
+        }
+        for (file in newest.files) {
+          try {
+            val stamps = WhatsAppAudioPreserver.diagnosticFileStamps(file)
+            val rel = file.absolutePath.removePrefix(base.absolutePath).trimStart('/')
+            line(
+              "  file=$rel size=${file.length()} mtime=${fmt(file.lastModified())} " +
+                "stamps=${stamps.joinToString(",") { fmt(it) }} " +
+                "inWindow=${WhatsAppAudioPreserver.includeInRecoveryScan(file, now)}",
+            )
+          } catch (error: Throwable) {
+            line("  file_error=${file.name} ${RecentMediaFiles.formatError(error)}")
+          }
+        }
+      } catch (error: Throwable) {
+        line("root_error=$relative ${RecentMediaFiles.formatError(error)}")
       }
     }
   }
 
-  private fun appendMediaStore(sb: StringBuilder, context: Context, now: Long) {
-    sb.appendLine("== MediaStore recente (WhatsApp / Business) ==")
+  private fun appendMediaStore(line: (String) -> Unit, context: Context, now: Long) {
     val cutoffSec = (now - 14L * 24 * 60 * 60 * 1000) / 1000L
     listOf(
       "Images" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -119,13 +199,17 @@ internal object MediaDiagnosticReport {
         MediaStore.Files.getContentUri("external")
       },
     ).forEach { (label, collection) ->
-      sb.appendLine("collection=$label")
-      appendMediaStoreRows(sb, context, collection, cutoffSec)
+      try {
+        line("collection=$label")
+        appendMediaStoreRows(line, context, collection, cutoffSec)
+      } catch (error: Throwable) {
+        line("collection_error=$label ${RecentMediaFiles.formatError(error)}")
+      }
     }
   }
 
   private fun appendMediaStoreRows(
-    sb: StringBuilder,
+    line: (String) -> Unit,
     context: Context,
     collection: android.net.Uri,
     cutoffSec: Long,
@@ -153,7 +237,7 @@ internal object MediaDiagnosticReport {
       )
     }.getOrNull()
     if (cursor == null) {
-      sb.appendLine("  query=failed")
+      line("  query=failed")
       return
     }
     var shown = 0
@@ -165,7 +249,7 @@ internal object MediaDiagnosticReport {
       val dataCol = rows.getColumnIndex(MediaStore.MediaColumns.DATA)
       val relativeCol = rows.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
       if (nameCol < 0) {
-        sb.appendLine("  query=no_name_column")
+        line("  query=no_name_column")
         return@use
       }
       while (rows.moveToNext() && shown < MEDIASTORE_ROWS) {
@@ -178,18 +262,17 @@ internal object MediaDiagnosticReport {
         val size = if (sizeCol >= 0) rows.getLong(sizeCol) else 0L
         val modifiedAt = if (modifiedCol >= 0) rows.getLong(modifiedCol) * 1000L else 0L
         val addedAt = if (addedCol >= 0) rows.getLong(addedCol) * 1000L else 0L
-        sb.appendLine(
+        line(
           "  name=$name size=$size added=${fmt(addedAt)} modified=${fmt(modifiedAt)} " +
-            "path=${path.take(180)}",
+            "path=${path.take(180)} dataBlank=${data.isBlank()}",
         )
         shown += 1
       }
     }
-    if (shown == 0) sb.appendLine("  (nenhuma linha WhatsApp/Download recente)")
+    if (shown == 0) line("  (nenhuma linha WhatsApp/Download recente)")
   }
 
-  private fun appendNotices(sb: StringBuilder, context: Context, now: Long) {
-    sb.appendLine("== Últimos avisos (~$NOTICE_LIMIT) ==")
+  private fun appendNotices(line: (String) -> Unit, context: Context, now: Long) {
     val notices = OtherSideNotificationStore.getAll(context)
       .sortedByDescending { it.receivedAt }
       .take(NOTICE_LIMIT)
@@ -198,35 +281,39 @@ internal object MediaDiagnosticReport {
       .filter { it.messageId.isNotBlank() }
       .groupBy { it.messageId }
     for (notice in notices) {
-      val kind = when {
-        notice.attachmentKind.isNotBlank() -> notice.attachmentKind
-        NotificationVideo.isDocumentNotice(notice.message) -> PreservedAudio.KIND_DOCUMENT
-        NotificationVideo.isImageNotice(notice.message) -> PreservedAudio.KIND_IMAGE
-        AudioAttachmentDiagnostics.mentionsAudio(notice.message) -> PreservedAudio.KIND_AUDIO
-        NotificationVideo.isVideoNotice(notice.message) -> PreservedAudio.KIND_VIDEO
-        else -> "text"
+      try {
+        val kind = when {
+          notice.attachmentKind.isNotBlank() -> notice.attachmentKind
+          NotificationVideo.isDocumentNotice(notice.message) -> PreservedAudio.KIND_DOCUMENT
+          NotificationVideo.isImageNotice(notice.message) -> PreservedAudio.KIND_IMAGE
+          AudioAttachmentDiagnostics.mentionsAudio(notice.message) -> PreservedAudio.KIND_AUDIO
+          NotificationVideo.isVideoNotice(notice.message) -> PreservedAudio.KIND_VIDEO
+          else -> "text"
+        }
+        val fileName = NoticeDocumentMatch.fileNameFromMessage(notice.message).orEmpty()
+        val label = mediaLabel(notice.message, fileName)
+        val linked = byMessageId[notice.id].orEmpty()
+        val timeLinked = if (linked.isEmpty() && kind != "text") {
+          closestPreserved(preserved, notice, kind)
+        } else {
+          null
+        }
+        val seekNote = when (kind) {
+          PreservedAudio.KIND_DOCUMENT -> documentSeekNote(context, notice, fileName, now)
+          PreservedAudio.KIND_IMAGE -> imageSeekNote(notice, preserved, now)
+          else -> ""
+        }
+        line(
+          "id=${notice.id.take(12)} at=${fmt(notice.receivedAt)} pkg=${notice.packageName} " +
+            "kind=$kind status=${notice.audioStatus} label=$label " +
+            "fileName=${fileName.ifBlank { "-" }} " +
+            "linked=${linked.joinToString("|") { "${it.kind}:${it.fileName}" }.ifBlank { "-" }} " +
+            "timeCandidate=${timeLinked ?: "-"}" +
+            if (seekNote.isNotEmpty()) " seek=$seekNote" else "",
+        )
+      } catch (error: Throwable) {
+        line("notice_error=${notice.id.take(12)} ${RecentMediaFiles.formatError(error)}")
       }
-      val fileName = NoticeDocumentMatch.fileNameFromMessage(notice.message).orEmpty()
-      val label = mediaLabel(notice.message, fileName)
-      val linked = byMessageId[notice.id].orEmpty()
-      val timeLinked = if (linked.isEmpty() && kind != "text") {
-        closestPreserved(preserved, notice, kind)
-      } else {
-        null
-      }
-      val seekNote = when (kind) {
-        PreservedAudio.KIND_DOCUMENT -> documentSeekNote(context, notice, fileName, now)
-        PreservedAudio.KIND_IMAGE -> imageSeekNote(notice, preserved, now)
-        else -> ""
-      }
-      sb.appendLine(
-        "id=${notice.id.take(12)} at=${fmt(notice.receivedAt)} pkg=${notice.packageName} " +
-          "kind=$kind status=${notice.audioStatus} label=$label " +
-          "fileName=${fileName.ifBlank { "-" }} " +
-          "linked=${linked.joinToString("|") { "${it.kind}:${it.fileName}" }.ifBlank { "-" }} " +
-          "timeCandidate=${timeLinked ?: "-"}" +
-          if (seekNote.isNotEmpty()) " seek=$seekNote" else "",
-      )
     }
   }
 
@@ -304,16 +391,10 @@ internal object MediaDiagnosticReport {
       .orEmpty()
   }
 
-  private fun appendPreserverState(sb: StringBuilder, context: Context) {
-    sb.appendLine("== FileObserver / recuperação ==")
-    sb.appendLine(WhatsAppAudioPreserver.diagnosticState(context))
-  }
-
-  private fun appendPreservedIndex(sb: StringBuilder, context: Context) {
-    sb.appendLine("== Índice preservado ==")
+  private fun appendPreservedIndex(line: (String) -> Unit, context: Context) {
     val all = PreservedAudioStore.getAll(context)
     val byKind = all.groupingBy { it.kind }.eachCount()
-    sb.appendLine(
+    line(
       "counts=" + PreservedMediaCap.DEFAULT_LIMITS.keys.joinToString(" ") { kind ->
         "$kind=${byKind[kind] ?: 0}/${PreservedMediaCap.DEFAULT_LIMITS[kind]}"
       },
@@ -321,9 +402,9 @@ internal object MediaDiagnosticReport {
     val docs = all.filter { it.kind == PreservedAudio.KIND_DOCUMENT }
       .sortedByDescending { maxOf(it.originalModifiedAt, it.preservedAt) }
       .take(25)
-    sb.appendLine("docsNewest=${docs.size}")
+    line("docsNewest=${docs.size}")
     for (doc in docs) {
-      sb.appendLine(
+      line(
         "  doc=${doc.fileName} size=${doc.sizeBytes} pkg=${doc.sourcePackage} " +
           "origin=${doc.origin} mtime=${fmt(doc.originalModifiedAt)} " +
           "preserved=${fmt(doc.preservedAt)} messageId=${doc.messageId.ifBlank { "-" }}",
@@ -355,11 +436,4 @@ internal object MediaDiagnosticReport {
     ) ?: return false
     return enabled.split(":").any { it.startsWith("${context.packageName}/") }
   }
-
-  data class DiagnosticDocHit(
-    val name: String,
-    val moment: Long,
-    val sameAccount: Boolean,
-    val rejectReason: String,
-  )
 }
