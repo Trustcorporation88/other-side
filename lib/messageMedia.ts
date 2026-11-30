@@ -31,12 +31,15 @@ export type LinkMedia = {
   id: string;
   fileName: string;
   kind: string;
+  /** Horário do arquivo (mtime / data no nome) — pode ser antigo em foto encaminhada ou da galeria. */
   moment: number;
   sizeBytes: number;
   sourcePackage?: string;
   origin?: string;
   /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
   messageId?: string;
+  /** Quando o OtherSide copiou o arquivo. Serve de fallback se `moment` estiver longe do aviso. */
+  preservedAt?: number;
 };
 
 /** Quem mandou a mídia. `exact` é falso quando veio de uma sequência do mesmo remetente. */
@@ -62,6 +65,11 @@ const DAY = 24 * HOUR;
 export const MEDIA_BEFORE_MS = 2 * MINUTE;
 /** Download automático lento (rede móvel, arquivo grande) ainda conta como a mesma mensagem. */
 export const MEDIA_AFTER_MS = 30 * MINUTE;
+/**
+ * A cópia no app (`preservedAt`) pode ser depois do aviso: download manual ao abrir o chat,
+ * ou FileObserver atrasado. Mais folgado que o mtime do arquivo.
+ */
+export const MEDIA_PRESERVE_AFTER_MS = 6 * HOUR;
 /** Documento com o nome no aviso pode ser baixado bem depois, ao abrir a conversa. */
 export const DOCUMENT_AFTER_MS = 7 * DAY;
 /** Fotos e áudios seguidos (o aviso repetido vira uma só mensagem) ficam com o mesmo remetente. */
@@ -180,6 +188,25 @@ function sameDayByName(media: LinkMedia, receivedAt: number): boolean {
 
 type Pair = { message: LinkMessage; media: LinkMedia; cost: number; exact: boolean };
 
+/**
+ * Horário usado para ordenar e ligar: se o mtime do arquivo é antigo (câmera/encaminhado)
+ * e a cópia no app é recente, vale a chegada — senão o cartão nunca encontra o arquivo.
+ */
+export function arrivalMoment(original: number, preserved: number): number {
+  if (!original) return preserved;
+  if (!preserved) return original;
+  if (preserved - original > MEDIA_AFTER_MS) return preserved;
+  return original;
+}
+
+/** Horários candidatos: mtime/chegada principal e, se distinto, a cópia no app. */
+export function linkingMoments(media: Pick<LinkMedia, 'moment' | 'preservedAt'>): number[] {
+  const moments = [media.moment];
+  const preserved = media.preservedAt ?? 0;
+  if (preserved > 0 && Math.abs(preserved - media.moment) > 1_000) moments.push(preserved);
+  return moments;
+}
+
 function pairCost(message: LinkMessage, media: LinkMedia, kind: LinkableKind, docName: string | null): Pair | null {
   if (media.kind !== kind) return null;
   const sentFile = media.origin === 'sent';
@@ -187,20 +214,37 @@ function pairCost(message: LinkMessage, media: LinkMedia, kind: LinkableKind, do
   if (sentFile !== outgoing) return null;
   if (sentFile && kind !== 'video') return null;
   if (accountOf(media.sourcePackage) !== accountOf(message.packageName)) return null;
-  const delta = media.moment - message.receivedAt;
 
   if (kind === 'document' && docName) {
     if (normalizeDocumentName(media.fileName) === normalizeDocumentName(docName)) {
-      if (delta < -HOUR || delta > DOCUMENT_AFTER_MS) return null;
+      let bestDoc: Pair | null = null;
+      for (const moment of linkingMoments(media)) {
+        const delta = moment - message.receivedAt;
+        if (delta < -HOUR || delta > DOCUMENT_AFTER_MS) continue;
+        const cost = Math.abs(delta) - DOCUMENT_AFTER_MS * 2;
+        if (!bestDoc || cost < bestDoc.cost) {
+          bestDoc = { message, media: { ...media, moment }, cost, exact: true };
+        }
+      }
       // Nome igual vence qualquer ligação só por horário.
-      return { message, media, cost: Math.abs(delta) - DOCUMENT_AFTER_MS * 2, exact: true };
+      if (bestDoc) return bestDoc;
     }
   }
 
-  if (delta < -MEDIA_BEFORE_MS || delta > MEDIA_AFTER_MS) return null;
   if (!sameDayByName(media, message.receivedAt)) return null;
-  // Arquivo antes do aviso é menos provável que depois.
-  return { message, media, cost: delta >= 0 ? delta : -delta * 2, exact: false };
+
+  let best: Pair | null = null;
+  for (const moment of linkingMoments(media)) {
+    const delta = moment - message.receivedAt;
+    const afterLimit = moment === media.moment ? MEDIA_AFTER_MS : MEDIA_PRESERVE_AFTER_MS;
+    if (delta < -MEDIA_BEFORE_MS || delta > afterLimit) continue;
+    // Arquivo antes do aviso é menos provável que depois.
+    const cost = delta >= 0 ? delta : -delta * 2;
+    if (!best || cost < best.cost) {
+      best = { message, media: { ...media, moment }, cost, exact: false };
+    }
+  }
+  return best;
 }
 
 export function linkMessagesToMedia(
@@ -242,9 +286,15 @@ export function linkMessagesToMedia(
   const byKind = new Map<string, LinkMedia[]>();
   for (const item of media) {
     if (usedMedia.has(item.id)) continue;
-    const list = byKind.get(item.kind);
-    if (list) list.push(item);
-    else byKind.set(item.kind, [item]);
+    // Ordena pela chegada efetiva (mtime antigo + preservedAt recente não fica fora da janela).
+    const normalized: LinkMedia = {
+      ...item,
+      moment: arrivalMoment(item.moment, item.preservedAt ?? item.moment),
+      preservedAt: item.preservedAt ?? item.moment,
+    };
+    const list = byKind.get(normalized.kind);
+    if (list) list.push(normalized);
+    else byKind.set(normalized.kind, [normalized]);
   }
   for (const list of byKind.values()) list.sort((a, b) => a.moment - b.moment);
 
@@ -258,7 +308,8 @@ export function linkMessagesToMedia(
     const start = docName ? 0 : firstAtOrAfter(candidates, message.receivedAt - MEDIA_BEFORE_MS);
     for (let index = start; index < candidates.length; index += 1) {
       const item = candidates[index];
-      if (!docName && item.moment > message.receivedAt + MEDIA_AFTER_MS) break;
+      // Folga maior: preservedAt pode chegar horas depois (download ao abrir o chat).
+      if (!docName && item.moment > message.receivedAt + MEDIA_PRESERVE_AFTER_MS) break;
       const pair = pairCost(message, item, kind, docName);
       if (pair) pairs.push(pair);
     }
@@ -326,7 +377,7 @@ function keepChronologicalOrder(chosen: Map<string, Pair>): void {
     const byMedia = [...group].sort((a, b) => a.media.moment - b.media.moment);
     const fits = byMessage.every((pair, index) => {
       const delta = byMedia[index].media.moment - pair.message.receivedAt;
-      return delta >= -MEDIA_BEFORE_MS && delta <= MEDIA_AFTER_MS;
+      return delta >= -MEDIA_BEFORE_MS && delta <= MEDIA_PRESERVE_AFTER_MS;
     });
     if (!fits) continue;
     byMessage.forEach((pair, index) => {
@@ -445,6 +496,7 @@ export function mergeLinks(
       sourcePackage: item.sourcePackage,
       origin: item.origin,
       ...(item.messageId ? { messageId: item.messageId } : {}),
+      ...(item.preservedAt ? { preservedAt: item.preservedAt } : {}),
       sender: senderByMedia.get(item.id) ?? null,
     };
   }

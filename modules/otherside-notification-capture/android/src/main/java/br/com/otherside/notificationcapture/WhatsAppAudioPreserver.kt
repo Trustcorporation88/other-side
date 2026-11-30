@@ -198,6 +198,20 @@ internal object WhatsAppAudioPreserver {
           .forEach { file ->
             if (isVideo(file.name)) {
               sawVideo = true
+              // Antes só avisava o Drive: o FileObserver perdia o vídeo e a aba Fotos
+              // ficava sem o filtro Vídeos. Copia os recentes (até o teto de tamanho).
+              if (file.length() <= MAX_LIVE_VIDEO_BYTES &&
+                !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
+                !PreservedAudioStore.hasSameNameAndSize(
+                  context,
+                  file.name,
+                  file.length(),
+                  packageOf(file.absolutePath),
+                  originOf(file.absolutePath),
+                )
+              ) {
+                missing.add(file)
+              }
             } else if (
               isMedia(file.name) &&
               !PreservedAudioStore.hasSameFile(context, file.absolutePath, file.length()) &&
@@ -257,6 +271,14 @@ internal object WhatsAppAudioPreserver {
       }
       scanMediaStoreCollection(context, audioCollection, PreservedAudio.KIND_AUDIO)
     }
+    if (canReadMediaVideo(context)) {
+      val videoCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+      } else {
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+      }
+      scanMediaStoreCollection(context, videoCollection, PreservedAudio.KIND_VIDEO)
+    }
   }
 
   private fun scanMediaStoreCollection(context: Context, collection: Uri, kind: String) {
@@ -296,6 +318,8 @@ internal object WhatsAppAudioPreserver {
         if (name.isEmpty() || size <= 0L) continue
         if (kind == PreservedAudio.KIND_IMAGE && !isImage(name)) continue
         if (kind == PreservedAudio.KIND_AUDIO && !isAudio(name)) continue
+        if (kind == PreservedAudio.KIND_VIDEO && !isVideo(name)) continue
+        if (kind == PreservedAudio.KIND_VIDEO && size > MAX_LIVE_VIDEO_BYTES) continue
         val data = if (dataCol >= 0) rows.getString(dataCol).orEmpty() else ""
         val relative = if (relativeCol >= 0) rows.getString(relativeCol).orEmpty() else ""
         val path = data.ifBlank { relative.trimEnd('/', '\\') + "/" + name }
@@ -308,9 +332,14 @@ internal object WhatsAppAudioPreserver {
         val moment = maxOf(modifiedAt, addedAt).takeIf { it > 0L } ?: now
         val uri = ContentUris.withAppendedId(collection, rows.getLong(idCol))
         val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull() ?: continue
+        val mimeType = when (kind) {
+          PreservedAudio.KIND_IMAGE -> "image/*"
+          PreservedAudio.KIND_VIDEO -> "video/*"
+          else -> "audio/*"
+        }
         val incoming = IncomingAudio(
           uri = uri.toString(),
-          mimeType = if (kind == PreservedAudio.KIND_IMAGE) "image/*" else "audio/*",
+          mimeType = mimeType,
           packageName = pkg,
           receivedAt = moment,
           messageId = "",
@@ -338,6 +367,11 @@ internal object WhatsAppAudioPreserver {
     else -> granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
   }
 
+  private fun canReadMediaVideo(context: Context): Boolean = when {
+    Build.VERSION.SDK_INT >= 33 -> granted(context, Manifest.permission.READ_MEDIA_VIDEO)
+    else -> granted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+  }
+
   private fun submit(context: Context, file: File) {
     if (isVideo(file.name)) {
       videoWorker.execute {
@@ -358,8 +392,9 @@ internal object WhatsAppAudioPreserver {
             if (matched.slots <= 1) {
               synchronized(lock) { pendingNoticeVideos.removeAll { it.id == matched.id } }
             }
+            return@execute
           }
-          return@execute
+          // Aviso pendente não aceitou este arquivo: ainda assim preserva para a aba Fotos.
         }
         if (file.length() <= MAX_LIVE_VIDEO_BYTES) {
           preserveLiveVideo(context, file)

@@ -39,6 +39,7 @@ function media(id: string, fileName: string, kind: string, minutes: number, extr
     sourcePackage: extra.sourcePackage ?? 'com.whatsapp',
     origin: extra.origin ?? 'received',
     messageId: extra.messageId,
+    preservedAt: extra.preservedAt,
   };
 }
 
@@ -335,6 +336,61 @@ test('foto e áudio com messageId direto aparecem ligados no cartão mesmo sem e
   assert.equal(links.mediaByMessage.get('m-caption-audio'), 'a1');
   assert.equal(messageMediaKind(photo.message, photo.attachmentKind), 'image');
   assert.equal(messageMediaKind(voice.message, voice.attachmentKind), 'audio');
+});
+
+test('Tauste: Enviou uma foto liga pelo preservedAt quando o mtime do arquivo é antigo', () => {
+  const first = message('tauste-1', '📷 Enviou uma foto', 0, {
+    conversation: 'Tauste',
+    sender: 'Tauste',
+    attachmentKind: 'image',
+  });
+  const second = message('tauste-2', '📷 Enviou uma foto', 0.05, {
+    conversation: 'Tauste',
+    sender: 'Tauste',
+    attachmentKind: 'image',
+  });
+  // mtime de manhã (câmera); cópia no app perto do aviso das 14:23
+  const morning = -180;
+  const photoA = media('img-a', 'IMG-20261114-WA0100.jpg', 'image', morning, {
+    preservedAt: BASE + 0.2 * MIN,
+  });
+  const photoB = media('img-b', 'IMG-20261114-WA0101.jpg', 'image', morning - 1, {
+    preservedAt: BASE + 0.4 * MIN,
+  });
+  const links = linkMessagesToMedia([first, second], [photoA, photoB]);
+  assert.equal(links.mediaByMessage.get('tauste-1'), 'img-a');
+  assert.equal(links.mediaByMessage.get('tauste-2'), 'img-b');
+});
+
+test('áudio PTT e documento com mtime antigo ligam pelo horário da cópia', () => {
+  const voice = message('voz-1', '🎤 Mensagem de voz (0:12)', 0, {
+    sender: 'Renato',
+    conversation: 'Renato',
+    attachmentKind: 'audio',
+  });
+  const doc = message('doc-1', '📄 Contrato.pdf', 1, {
+    sender: 'Renato',
+    conversation: 'Renato',
+    attachmentKind: 'document',
+  });
+  const ptt = media('ptt', 'PTT-20261114-WA0050.opus', 'audio', -120, {
+    preservedAt: BASE + 0.5 * MIN,
+  });
+  const pdf = media('pdf', 'Contrato.pdf', 'document', -200, {
+    preservedAt: BASE + 1.2 * MIN,
+  });
+  const links = linkMessagesToMedia([voice, doc], [ptt, pdf]);
+  assert.equal(links.mediaByMessage.get('voz-1'), 'ptt');
+  assert.equal(links.mediaByMessage.get('doc-1'), 'pdf');
+});
+
+test('vídeo sem messageId liga pelo preservedAt e aparece para o cartão', () => {
+  const card = message('vid-1', '🎥 Vídeo', 0, { attachmentKind: 'video' });
+  const file = media('vfile', 'VID-20261001-WA0001.mp4', 'video', -5 * 24 * 60, {
+    preservedAt: BASE + 2 * MIN,
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('vid-1'), 'vfile');
 });
 
 test('mesma mídia enviada do Business para o Pessoal liga cada uma na sua conta', () => {
