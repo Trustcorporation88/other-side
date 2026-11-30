@@ -18,6 +18,7 @@ internal data class PreservedAudio(
   val preservedAt: Long,
   val kind: String = KIND_AUDIO,
   val thumbPath: String = "",
+  val messageId: String = "",
 ) {
   fun toMap(): Map<String, Any> = mapOf(
     "id" to id,
@@ -31,6 +32,7 @@ internal data class PreservedAudio(
     "originalModifiedAt" to originalModifiedAt,
     "preservedAt" to preservedAt,
     "kind" to kind,
+    "messageId" to messageId,
   )
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -45,6 +47,7 @@ internal data class PreservedAudio(
     put("preservedAt", preservedAt)
     put("kind", kind)
     put("thumbPath", thumbPath)
+    if (messageId.isNotEmpty()) put("messageId", messageId)
   }
 
   companion object {
@@ -68,6 +71,7 @@ internal data class PreservedAudio(
       preservedAt = json.optLong("preservedAt"),
       kind = json.optString("kind", KIND_AUDIO),
       thumbPath = json.optString("thumbPath", ""),
+      messageId = json.optString("messageId", ""),
     )
   }
 }
@@ -85,6 +89,7 @@ internal object PreservedAudioStore {
   private var records: JSONArray? = null
   private val fileKeys = HashSet<String>()
   private val sourceKeys = HashSet<String>()
+  private val scopedNameSizeKeys = HashSet<String>()
 
   /** Mesmo arquivo de origem, mesmo que a chave antiga ainda traga a data de modificação. */
   fun hasSameFile(context: Context, path: String, size: Long): Boolean = synchronized(lock) {
@@ -92,15 +97,62 @@ internal object PreservedAudioStore {
     path.isNotEmpty() && size > 0L && fileKeys.contains("$path|$size")
   }
 
-  /** Mesmo nome e mesmo tamanho: a cópia do aviso e o arquivo na pasta do WhatsApp. */
-  fun hasSameNameAndSize(context: Context, fileName: String, size: Long): Boolean = synchronized(lock) {
+  /**
+   * Mesmo nome e tamanho dentro da mesma conta e origem (enviado vs recebido).
+   * Evita que enviar de uma conta (Business) para a outra (Pessoal) bloqueie a cópia recebida.
+   */
+  fun hasSameNameAndSize(
+    context: Context,
+    fileName: String,
+    size: Long,
+    sourcePackage: String,
+    origin: String,
+  ): Boolean = synchronized(lock) {
     if (fileName.isEmpty() || size <= 0L) return false
+    loaded(context)
+    scopedNameSizeKeys.contains(scopedNameSizeKey(sourcePackage, origin, fileName, size))
+  }
+
+  fun findByNameAndSize(
+    context: Context,
+    fileName: String,
+    size: Long,
+    sourcePackage: String,
+    origin: String,
+  ): PreservedAudio? = synchronized(lock) {
+    if (fileName.isEmpty() || size <= 0L) return null
     val current = loaded(context)
     for (index in 0 until current.length()) {
       val record = current.optJSONObject(index) ?: continue
-      if (record.optString("fileName") == fileName && record.optLong("sizeBytes") == size) return true
+      if (
+        record.optString("fileName") == fileName &&
+        record.optLong("sizeBytes") == size &&
+        record.optString("sourcePackage") == sourcePackage &&
+        record.optString("origin", PreservedAudio.ORIGIN_UNKNOWN) == origin
+      ) {
+        return PreservedAudio.fromJson(record)
+      }
     }
-    false
+    null
+  }
+
+  fun update(context: Context, audio: PreservedAudio): PreservedAudio? = synchronized(lock) {
+    val current = loaded(context)
+    val all = ArrayList<JSONObject>(current.length())
+    var replaced = false
+    for (index in 0 until current.length()) {
+      val record = current.optJSONObject(index) ?: continue
+      if (record.optString("id") == audio.id) {
+        all.add(audio.toJson())
+        replaced = true
+      } else {
+        all.add(record)
+      }
+    }
+    if (!replaced) return null
+    all.sortByDescending(::momentOf)
+    store(context, JSONArray(all))
+    audio
   }
 
   internal fun resetForTests(context: Context) {
@@ -108,6 +160,7 @@ internal object PreservedAudioStore {
       records = null
       fileKeys.clear()
       sourceKeys.clear()
+      scopedNameSizeKeys.clear()
       preferences(context).edit().clear().commit()
     }
   }
@@ -226,13 +279,35 @@ internal object PreservedAudioStore {
     records = updated
     fileKeys.clear()
     sourceKeys.clear()
+    scopedNameSizeKeys.clear()
     for (index in 0 until updated.length()) {
-      val key = updated.optJSONObject(index)?.optString("sourceKey").orEmpty()
-      if (key.isEmpty()) continue
-      sourceKeys.add(key)
-      fileKeys.add(fileKeyOf(key))
+      val record = updated.optJSONObject(index) ?: continue
+      val key = record.optString("sourceKey").orEmpty()
+      if (key.isNotEmpty()) {
+        sourceKeys.add(key)
+        fileKeys.add(fileKeyOf(key))
+      }
+      val fileName = record.optString("fileName").orEmpty()
+      val sizeBytes = record.optLong("sizeBytes")
+      if (fileName.isNotEmpty() && sizeBytes > 0L) {
+        scopedNameSizeKeys.add(
+          scopedNameSizeKey(
+            record.optString("sourcePackage"),
+            record.optString("origin", PreservedAudio.ORIGIN_UNKNOWN),
+            fileName,
+            sizeBytes,
+          ),
+        )
+      }
     }
   }
+
+  private fun scopedNameSizeKey(
+    sourcePackage: String,
+    origin: String,
+    fileName: String,
+    size: Long,
+  ): String = "$sourcePackage|$origin|$fileName|$size"
 
   private fun preferences(context: Context): SharedPreferences = context.getSharedPreferences(
     PREFS_NAME,

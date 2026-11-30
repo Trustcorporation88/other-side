@@ -121,6 +121,27 @@ class OtherSideNotificationCaptureModule : Module() {
       GalleryBackup.hasAccess(context)
     }
 
+    Function("getVideoAccessStatus") {
+      val context = appContext.reactContext ?: return@Function "none"
+      if (WhatsAppAudioPreserver.isSupported()) return@Function "full"
+      when (WhatsAppAudioPreserver.videoAccess(context)) {
+        NoticeVideoMatch.VideoAccess.FULL -> "full"
+        NoticeVideoMatch.VideoAccess.PARTIAL -> "partial"
+        NoticeVideoMatch.VideoAccess.NONE -> "none"
+      }
+    }
+
+    Function("openAppSettings") {
+      val context = appContext.reactContext ?: return@Function Unit
+      context.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.fromParts("package", context.packageName, null)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        },
+      )
+      Unit
+    }
+
     Function("isOnWifi") {
       val context = appContext.reactContext ?: return@Function false
       GalleryBackup.isOnWifi(context)

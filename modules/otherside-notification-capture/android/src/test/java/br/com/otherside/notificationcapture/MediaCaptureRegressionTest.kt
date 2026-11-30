@@ -1,0 +1,233 @@
+package br.com.otherside.notificationcapture
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MediaCaptureRegressionTest {
+  @Test
+  fun `foto e nota de voz com uriOnly nao somem na captura`() {
+    val photoNotice = ParsedNotice(
+      conversation = "Ana",
+      sender = "Ana",
+      message = "",
+      receivedAt = 1_700_000_000_000L,
+      matchDeletionByTime = true,
+      singleFallback = false,
+      dataUri = "content://com.whatsapp.provider.media/item/10",
+      mimeType = "image/jpeg",
+      uriOnly = true,
+    )
+
+    // Sem outras linhas de texto: aproveita EXTRA_TEXT ou cai em "📷 Foto"
+    val withFallback = NotificationVideo.keepAfterMediaRead(
+      notice = photoNotice,
+      savedVideo = false,
+      copiedAudio = false,
+      hasOtherTextLines = false,
+      fallbackText = "📷 Foto",
+    )
+    assertEquals("📷 Foto", withFallback?.message)
+
+    val withoutFallback = NotificationVideo.keepAfterMediaRead(
+      notice = photoNotice,
+      savedVideo = false,
+      copiedAudio = false,
+      hasOtherTextLines = false,
+      fallbackText = "",
+    )
+    assertEquals("📷 Foto", withoutFallback?.message)
+
+    // Miniatura extra ao lado de outra linha de texto continua descartada (sem cartão fantasma)
+    val extraThumb = NotificationVideo.keepAfterMediaRead(
+      notice = photoNotice,
+      savedVideo = false,
+      copiedAudio = false,
+      hasOtherTextLines = true,
+      fallbackText = "Enviou um vídeo",
+    )
+    assertNull(extraThumb)
+
+    // Nota de voz copiada sem texto não pode sumir
+    val audioNotice = photoNotice.copy(mimeType = "audio/ogg")
+    val keptAudio = NotificationVideo.keepAfterMediaRead(
+      notice = audioNotice,
+      savedVideo = false,
+      copiedAudio = true,
+      hasOtherTextLines = true,
+      fallbackText = "",
+    )
+    assertEquals("Mensagem de voz", keptAudio?.message)
+  }
+
+  @Test
+  fun `mesma midia enviada do Business para o Pessoal nao bloqueia a copia recebida`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+
+    val sent = PreservedAudio(
+      id = "biz-sent",
+      sourceKey = "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Images/Sent/IMG-20261130-WA0001.jpg|12345",
+      fileName = "IMG-20261130-WA0001.jpg",
+      localPath = "/tmp/biz.jpg",
+      sizeBytes = 12345,
+      sourcePackage = "com.whatsapp.w4b",
+      origin = PreservedAudio.ORIGIN_SENT,
+      originalModifiedAt = 1_700_000_000_000L,
+      preservedAt = 1_700_000_000_000L,
+      kind = PreservedAudio.KIND_IMAGE,
+    )
+    assertTrue(PreservedAudioStore.save(context, sent))
+
+    // Mesma conta e mesma origem: bloqueia duplicata em O(1)
+    assertTrue(
+      PreservedAudioStore.hasSameNameAndSize(
+        context,
+        "IMG-20261130-WA0001.jpg",
+        12345,
+        "com.whatsapp.w4b",
+        PreservedAudio.ORIGIN_SENT,
+      ),
+    )
+
+    // Conta pessoal (received): NÃO pode ser bloqueada pela cópia sent do Business!
+    assertFalse(
+      PreservedAudioStore.hasSameNameAndSize(
+        context,
+        "IMG-20261130-WA0001.jpg",
+        12345,
+        "com.whatsapp",
+        PreservedAudio.ORIGIN_RECEIVED,
+      ),
+    )
+
+    // Mesma conta, origem diferente (received vs sent): também não bloqueia
+    assertFalse(
+      PreservedAudioStore.hasSameNameAndSize(
+        context,
+        "IMG-20261130-WA0001.jpg",
+        12345,
+        "com.whatsapp.w4b",
+        PreservedAudio.ORIGIN_RECEIVED,
+      ),
+    )
+  }
+
+  @Test
+  fun `avisos repetidos de foto, audio e video em horarios diferentes nao se apagam`() {
+    val photo1 = NotificationFingerprint.dedupKey("com.whatsapp", "Ana", "Ana", "📷 Foto", 1_000L)
+    val photo2 = NotificationFingerprint.dedupKey("com.whatsapp", "Ana", "Ana", "📷 Foto", 5_000L)
+    val photoReplay = NotificationFingerprint.dedupKey("com.whatsapp", "Ana", "Ana", "📷 Foto", 1_000L)
+    assertNotEquals(photo1, photo2)
+    assertEquals(photo1, photoReplay)
+
+    val vid1 = NotificationFingerprint.dedupKey("com.whatsapp", "Amor", "Amor", "Vídeo", 10_000L)
+    val vid2 = NotificationFingerprint.dedupKey("com.whatsapp", "Amor", "Amor", "Vídeo", 20_000L)
+    assertNotEquals(vid1, vid2)
+
+    val audio1 = NotificationFingerprint.dedupKey("com.whatsapp", "Caio", "Caio", "🎤 Mensagem de voz (0:12)", 30_000L)
+    val audio2 = NotificationFingerprint.dedupKey("com.whatsapp", "Caio", "Caio", "🎤 Mensagem de voz (0:12)", 40_000L)
+    assertNotEquals(audio1, audio2)
+  }
+
+  @Test
+  fun `envio de video com contagem 1 de 2 e emoji cria cartao na conversa`() {
+    val oneOfTwo = WhatsAppSystemNotice.videoSend(
+      "WhatsApp",
+      "WhatsApp",
+      "WhatsApp",
+      "Enviando 1 de 2 vídeos para Amor",
+    )
+    assertEquals("Amor", oneOfTwo?.chat)
+    assertEquals(2, oneOfTwo?.count)
+
+    val withEmoji = WhatsAppSystemNotice.videoSend(
+      "WhatsApp Business",
+      "WhatsApp Business",
+      "WhatsApp Business",
+      "🎥 Enviando vídeo para Cliente...",
+    )
+    assertEquals("Cliente", withEmoji?.chat)
+    assertEquals(1, withEmoji?.count)
+  }
+
+  @Test
+  fun `video copiado por aviso guarda messageId direto no indice e no mapa`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val at = 1_700_000_000_000L
+    val file = File(context.cacheDir, "com.whatsapp/WhatsApp/Media/WhatsApp Video/Sent/VID_20261001.mp4").apply {
+      parentFile?.mkdirs()
+      writeBytes(ByteArray(64) { 3 })
+      setLastModified(at + 2_000)
+    }
+
+    val copied = WhatsAppAudioPreserver.copyAssignedNoticeVideos(
+      context,
+      listOf(NoticeVideoMatch.Notice("com.whatsapp", at, "sent-video|abc", outgoing = true, slots = 1)),
+      listOf(file),
+    )
+
+    assertEquals(1, copied.size)
+    assertEquals("sent-video|abc", copied[0].messageId)
+    assertEquals("sent-video|abc", copied[0].toMap()["messageId"])
+    assertEquals(PreservedAudio.ORIGIN_SENT, copied[0].origin)
+
+    val stored = PreservedAudioStore.find(context, copied[0].id)
+    assertNotNull(stored)
+    assertEquals("sent-video|abc", stored?.messageId)
+  }
+
+  @Test
+  fun `writeNotificationMedia grava foto valida e recusa bytes invalidos`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(32) { 1 }
+    val notImage = "hello world not an image".toByteArray()
+
+    val saved = WhatsAppAudioPreserver.writeNotificationMedia(
+      context,
+      IncomingAudio(
+        uri = "content://com.whatsapp.provider.media/item/img1",
+        mimeType = "image/jpeg",
+        packageName = "com.whatsapp",
+        receivedAt = 1_700_000_000_000L,
+        messageId = "msg-img-1",
+        kind = PreservedAudio.KIND_IMAGE,
+      ),
+      displayName = "IMG-20261130-WA0001.jpg",
+      input = ByteArrayInputStream(jpeg),
+    ).media
+
+    assertNotNull(saved)
+    assertEquals(PreservedAudio.KIND_IMAGE, saved?.kind)
+    assertEquals("msg-img-1", saved?.messageId)
+
+    val rejected = WhatsAppAudioPreserver.writeNotificationMedia(
+      context,
+      IncomingAudio(
+        uri = "content://com.whatsapp.provider.media/item/bad",
+        mimeType = "image/jpeg",
+        packageName = "com.whatsapp",
+        receivedAt = 1_700_000_000_000L,
+        messageId = "msg-bad",
+        kind = PreservedAudio.KIND_IMAGE,
+      ),
+      displayName = null,
+      input = ByteArrayInputStream(notImage),
+    ).media
+    assertNull(rejected)
+  }
+}

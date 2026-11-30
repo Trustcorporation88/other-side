@@ -12,6 +12,8 @@ test('esconde o progresso do WhatsApp e deixa a mensagem da pessoa', () => {
     'Sending a video to Amor',
     'Enviando...',
     'Enviando 2 vídeos para Amor',
+    'Enviando 1 de 2 vídeos para Amor',
+    '🎥 Enviando vídeo para Amor...',
     'Enviando um vídeo para Amor...',
     'Downloading...',
     'Baixando vídeo',

@@ -35,6 +35,8 @@ export type LinkMedia = {
   sizeBytes: number;
   sourcePackage?: string;
   origin?: string;
+  /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
+  messageId?: string;
 };
 
 /** Quem mandou a mídia. `exact` é falso quando veio de uma sequência do mesmo remetente. */
@@ -65,25 +67,40 @@ export const DOCUMENT_AFTER_MS = 7 * DAY;
 /** Fotos e áudios seguidos (o aviso repetido vira uma só mensagem) ficam com o mesmo remetente. */
 export const BURST_MS = 3 * MINUTE;
 
-const IMAGE_EMOJI = /\u{1F4F7}|\u{1F5BC}/u;
-const AUDIO_EMOJI = /\u{1F3A4}|\u{1F3B5}|\u{1F3A7}/u;
+const IMAGE_EMOJI = /\u{1F4F7}|\u{1F4F8}|\u{1F5BC}/u;
+const AUDIO_EMOJI = /\u{1F3A4}|\u{1F399}|\u{1F3B5}|\u{1F3B6}|\u{1F3A7}|\u{1F50A}/u;
 const DOCUMENT_EMOJI = /\u{1F4C4}|\u{1F4CE}|\u{1F4D1}/u;
 const VIDEO_EMOJI = /\u{1F3A5}|\u{1F4F9}|\u{1F3AC}/u;
 const VIEW_ONCE = /visualiza[çc][aã]o [úu]nica|view once/i;
-const VIDEO_LINE = /^(?:enviou\s+)?(?:(?:um|uma|\d+)\s+)?v[ií]deos?(?:\s*\(?\d{1,2}:\d{2}(?::\d{2})?\)?)?$/i;
+const VIDEO_LINE = /^(?:(?:enviou|sent)\s+)?(?:(?:um|uma|a|an|\d+)\s+)?v[ií]deos?(?:\s*\(?\d{1,2}:\d{2}(?::\d{2})?\)?)?$/i;
+const VIDEO_CAPTION = /^v[ií]deo:\s+\S/i;
 
-const IMAGE_WORDS = /^(?:foto|imagem|photo|image|gif)$/i;
-const AUDIO_WORDS = /^(?:mensagem de voz|nota de voz|[áa]udio|voice message|voice note)(?:\s*\(\d{1,2}:\d{2}\))?$/i;
+const IMAGE_WORDS = /^(?:(?:(?:enviou|sent)\s+)?(?:(?:um|uma|a|an|\d+)\s+)?(?:fotos?|imagens?|photos?|images?)|gif)$/i;
+const AUDIO_WORDS =
+  /^(?:(?:(?:enviou|sent)\s+)?(?:(?:um|uma|a|an|\d+)\s+)?(?:mensagem de voz|nota de voz|[áa]udios?|voice message|voice note))(?:\s*\(?\d{1,2}:\d{2}(?::\d{2})?\)?)?$/i;
 const DOCUMENT_WORDS = /^(?:documento|document)$/i;
+const MEDIA_PREFIX_LABELS =
+  /^(?:foto|imagem|photo|image|v[ií]deo|[áa]udio|mensagem de voz|nota de voz|documento|document)$/i;
 
 /** Texto sem o "Fulano: " que o WhatsApp põe na frente nas mensagens de grupo. */
 function bodyOf(message: string): string {
   const latest = message.split('\n').pop()?.trim() ?? '';
   const colon = latest.indexOf(': ');
-  if (colon > 0 && colon < 60 && /[\u{1F300}-\u{1FAFF}]/u.test(latest.slice(colon))) {
-    return latest.slice(colon + 2).trim();
+  if (colon > 0 && colon < 60) {
+    const before = latest.slice(0, colon).trim();
+    if (!MEDIA_PREFIX_LABELS.test(before)) {
+      return latest.slice(colon + 2).trim();
+    }
   }
   return latest;
+}
+
+function stripDecorations(text: string): string {
+  return text
+    .replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D\uFFFC]/gu, ' ')
+    .replace(/[^A-Za-z0-9\u00C0-\u024F:()\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function mediaKindOfMessage(message: string): LinkableKind | null {
@@ -92,25 +109,25 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
   if (DOCUMENT_EMOJI.test(body)) return 'document';
   if (AUDIO_EMOJI.test(body)) return 'audio';
   // "📷 Enviou 4 vídeos" usa o emoji de foto. O texto é que diz que é vídeo.
-  const plain = body
-    .replace(/\p{Extended_Pictographic}/gu, ' ')
-    .replace(/[^\p{L}\p{N}:()\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (VIDEO_EMOJI.test(body) || VIDEO_LINE.test(plain)) return 'video';
+  const plain = stripDecorations(body);
+  if (VIDEO_EMOJI.test(body) || VIDEO_CAPTION.test(body) || VIDEO_LINE.test(plain)) return 'video';
   if (IMAGE_EMOJI.test(body)) return 'image';
-  if (DOCUMENT_WORDS.test(body)) return 'document';
-  if (AUDIO_WORDS.test(body)) return 'audio';
-  if (IMAGE_WORDS.test(body)) return 'image';
+  if (DOCUMENT_WORDS.test(plain)) return 'document';
+  if (AUDIO_WORDS.test(plain)) return 'audio';
+  if (IMAGE_WORDS.test(plain)) return 'image';
   return null;
 }
 
-/** Tipo para ligar e abrir: o texto do aviso, ou o anexo de vídeo que ele carregou. */
+/** Tipo para ligar e abrir: o texto do aviso, ou o anexo que o código nativo identificou. */
 export function messageMediaKind(message: string, attachmentKind?: string): LinkableKind | null {
   const fromText = mediaKindOfMessage(message);
   // O arquivo copiado manda quando o aviso usou o emoji de foto num vídeo de verdade.
   if (attachmentKind === 'video' && fromText !== 'audio' && fromText !== 'document') return 'video';
-  return fromText;
+  if (fromText) return fromText;
+  if (attachmentKind === 'image' || attachmentKind === 'audio' || attachmentKind === 'document') {
+    return attachmentKind;
+  }
+  return null;
 }
 
 /** Nome do documento mostrado no aviso ("📄 Contrato.pdf"), se houver. */
@@ -153,8 +170,9 @@ function localDay(timestamp: number): number {
   return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY);
 }
 
-/** A data no nome do arquivo não pode estar longe do dia do aviso. */
+/** A data no nome do arquivo não pode estar longe do dia do aviso (exceto vídeo encaminhado). */
 function sameDayByName(media: LinkMedia, receivedAt: number): boolean {
+  if (media.kind === 'video') return true;
   const day = dayFromName(media.fileName);
   if (day == null) return true;
   return Math.abs(day - localDay(receivedAt)) <= 1;
@@ -189,8 +207,41 @@ export function linkMessagesToMedia(
   messages: readonly LinkMessage[],
   media: readonly LinkMedia[],
 ): MessageMediaLinks {
+  const messagesById = new Map<string, LinkMessage>();
+  for (const message of messages) messagesById.set(message.id, message);
+
+  const chosen = new Map<string, Pair>();
+  const usedMedia = new Set<string>();
+  const mediaByMessage = new Map<string, string>();
+  const senderByMedia = new Map<string, MediaSender>();
+
+  // 1. Ligações diretas gravadas pelo código nativo (id exato da mensagem): vencem qualquer heurística.
+  const directByMessage = new Map<string, LinkMedia[]>();
+  for (const item of media) {
+    const targetId = item.messageId?.trim();
+    if (!targetId) continue;
+    const message = messagesById.get(targetId);
+    if (!message) continue;
+    if (accountOf(item.sourcePackage) !== accountOf(message.packageName)) continue;
+    const list = directByMessage.get(targetId);
+    if (list) list.push(item);
+    else directByMessage.set(targetId, [item]);
+  }
+  for (const [messageId, items] of directByMessage) {
+    const message = messagesById.get(messageId);
+    if (!message) continue;
+    items.sort((a, b) => a.moment - b.moment || a.id.localeCompare(b.id));
+    const primary = items[0];
+    chosen.set(message.id, { message, media: primary, cost: -Number.MAX_SAFE_INTEGER, exact: true });
+    for (const item of items) {
+      usedMedia.add(item.id);
+      senderByMedia.set(item.id, senderOf(message, true));
+    }
+  }
+
   const byKind = new Map<string, LinkMedia[]>();
   for (const item of media) {
+    if (usedMedia.has(item.id)) continue;
     const list = byKind.get(item.kind);
     if (list) list.push(item);
     else byKind.set(item.kind, [item]);
@@ -199,6 +250,7 @@ export function linkMessagesToMedia(
 
   const pairs: Pair[] = [];
   for (const message of messages) {
+    if (chosen.has(message.id)) continue;
     const kind = messageMediaKind(message.message, message.attachmentKind);
     if (!kind) continue;
     const docName = kind === 'document' ? documentNameFromMessage(message.message) : null;
@@ -213,8 +265,6 @@ export function linkMessagesToMedia(
   }
 
   pairs.sort((a, b) => a.cost - b.cost || a.media.id.localeCompare(b.media.id));
-  const chosen = new Map<string, Pair>();
-  const usedMedia = new Set<string>();
   for (const pair of pairs) {
     if (chosen.has(pair.message.id) || usedMedia.has(pair.media.id)) continue;
     chosen.set(pair.message.id, pair);
@@ -223,11 +273,11 @@ export function linkMessagesToMedia(
 
   keepChronologicalOrder(chosen);
 
-  const mediaByMessage = new Map<string, string>();
-  const senderByMedia = new Map<string, MediaSender>();
   for (const pair of chosen.values()) {
     mediaByMessage.set(pair.message.id, pair.media.id);
-    senderByMedia.set(pair.media.id, senderOf(pair.message, true));
+    if (!senderByMedia.has(pair.media.id)) {
+      senderByMedia.set(pair.media.id, senderOf(pair.message, true));
+    }
   }
 
   attributeBursts(media, chosen, senderByMedia);
@@ -394,6 +444,7 @@ export function mergeLinks(
       sizeBytes: item.sizeBytes,
       sourcePackage: item.sourcePackage,
       origin: item.origin,
+      ...(item.messageId ? { messageId: item.messageId } : {}),
       sender: senderByMedia.get(item.id) ?? null,
     };
   }

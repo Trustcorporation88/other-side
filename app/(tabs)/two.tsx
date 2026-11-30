@@ -1,9 +1,20 @@
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, AppState, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Constants from 'expo-constants';
+import { useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { openNotificationSettings } from '@otherside/notification-capture';
+import {
+  getVideoAccessStatus,
+  hasAllFilesAccess,
+  openAppSettings,
+  openNotificationSettings,
+  requestAllFilesAccess,
+  requestGalleryAccess,
+  startAudioPreservation,
+  type VideoAccessStatus,
+} from '@otherside/notification-capture';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
 import { useDriveBackup } from '@/hooks/useDriveBackup';
 import { AUDIT_LABEL, percentOnDrive } from '@/lib/backupAudit';
@@ -77,6 +88,8 @@ export default function SettingsScreen() {
             <Text style={styles.secondaryButtonArrow}>↗</Text>
           </Pressable>
         </View>
+
+        <MediaPermissionsCard nativeAvailable={nativeAvailable} />
 
         <Text style={styles.sectionLabel}>BACKUP</Text>
         <DriveBackupCard drive={drive} />
@@ -534,6 +547,100 @@ function LimitItem({ text }: { text: string }) {
   );
 }
 
+function MediaPermissionsCard({ nativeAvailable }: { nativeAvailable: boolean }) {
+  const [allFiles, setAllFiles] = useState(false);
+  const [videoAccess, setVideoAccess] = useState<VideoAccessStatus>('none');
+
+  const refreshPermissions = useCallback(() => {
+    if (!nativeAvailable) {
+      setAllFiles(false);
+      setVideoAccess('none');
+      return;
+    }
+    setAllFiles(hasAllFilesAccess());
+    setVideoAccess(getVideoAccessStatus());
+  }, [nativeAvailable]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshPermissions();
+    }, [refreshPermissions]),
+  );
+
+  useEffect(() => {
+    refreshPermissions();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshPermissions();
+    });
+    return () => sub.remove();
+  }, [refreshPermissions]);
+
+  const ready = allFiles && videoAccess === 'full';
+  const subtitle = !nativeAvailable
+    ? 'APK Android necessário'
+    : ready
+      ? 'Arquivos, fotos, áudios e vídeos liberados'
+      : !allFiles
+        ? 'Falta “Acesso a todos os arquivos”'
+        : videoAccess === 'partial'
+          ? 'Fotos e vídeos em acesso parcial — mude para Permitir tudo'
+          : 'Falta permissão de fotos e vídeos';
+
+  async function handleVideoAccess() {
+    if (!nativeAvailable) return;
+    if (videoAccess === 'partial') {
+      openAppSettings();
+    } else {
+      await requestGalleryAccess();
+      startAudioPreservation();
+    }
+    setTimeout(refreshPermissions, 700);
+  }
+
+  return (
+    <View style={[styles.card, styles.cardSpaced]}>
+      <View style={styles.cardHeader}>
+        <View style={styles.cardIcon}>
+          <View style={styles.cardIconDot} />
+        </View>
+        <View style={styles.cardHeaderCopy}>
+          <Text style={styles.cardTitle}>Acesso a fotos, áudios e vídeos</Text>
+          <Text style={[styles.cardSubtitle, ready && styles.cardSubtitleActive]}>{subtitle}</Text>
+        </View>
+        <View style={[styles.warningDot, ready && styles.activeDot]} />
+      </View>
+      <Text style={styles.cardDescription}>
+        Para copiar fotos, notas de voz, documentos e vídeos direto das pastas do WhatsApp (e exibir
+        o botão de abrir nos cartões), o Android pede “Acesso a todos os arquivos” e “Permitir tudo”
+        em Fotos e vídeos.
+      </Text>
+      {nativeAvailable && !allFiles && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            requestAllFilesAccess();
+            setTimeout(refreshPermissions, 700);
+          }}
+          style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
+          <Text style={styles.secondaryButtonText}>Autorizar acesso a todos os arquivos</Text>
+          <Text style={styles.secondaryButtonArrow}>↗</Text>
+        </Pressable>
+      )}
+      {nativeAvailable && videoAccess !== 'full' && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void handleVideoAccess()}
+          style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
+          <Text style={styles.secondaryButtonText}>
+            {videoAccess === 'partial' ? 'Abrir permissões (escolher Permitir tudo)' : 'Permitir fotos e vídeos'}
+          </Text>
+          <Text style={styles.secondaryButtonArrow}>↗</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   safeArea: {
     backgroundColor: colors.navy,
@@ -578,6 +685,9 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 1,
     padding: 18,
+  },
+  cardSpaced: {
+    marginTop: 14,
   },
   galleryCard: {
     marginTop: 14,

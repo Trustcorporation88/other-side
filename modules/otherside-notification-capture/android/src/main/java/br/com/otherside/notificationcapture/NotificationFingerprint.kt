@@ -43,7 +43,8 @@ internal object NotificationFingerprint {
   )
 
   /**
-   * "Mensagem apagada" repetida não é a mesma cópia: cada horário é outro aviso.
+   * "Mensagem apagada" e avisos genéricos de mídia ("📷 Foto", "Vídeo", "Mensagem de voz")
+   * repetidos em horários diferentes não são a mesma cópia: cada horário é outra mensagem.
    * Texto real igual continua a contar como duplicata, como antes.
    */
   fun dedupKey(
@@ -54,8 +55,17 @@ internal object NotificationFingerprint {
     receivedAt: Long,
   ): String {
     val base = content(packageName, conversation, sender, message)
-    if (!DeletedMessage.isPlaceholder(message)) return base
+    if (!DeletedMessage.isPlaceholder(message) && !isMediaPlaceholder(message)) return base
     return "$base\u0000$receivedAt"
+  }
+
+  internal fun isMediaPlaceholder(message: String): Boolean {
+    val trimmed = message.trim()
+    if (trimmed.isEmpty()) return false
+    return NotificationVideo.isVideoNotice(trimmed) ||
+      NotificationVideo.isImageNotice(trimmed) ||
+      AudioAttachmentDiagnostics.mentionsAudio(trimmed) ||
+      NotificationVideo.isDocumentNotice(trimmed)
   }
 
   private fun normalize(value: String): String = value

@@ -794,8 +794,9 @@ async function syncMessages(
 
 // Fotos e documentos mais antigos que isto, já enviados ao Drive, têm a cópia local apagada.
 const EVICTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-// As fotos mais recentes ficam inteiras no aparelho, seja qual for a idade.
+// As fotos e vídeos mais recentes ficam inteiros no aparelho, seja qual for a idade.
 const KEEP_RECENT_LOCAL_IMAGES = 300;
+const KEEP_RECENT_LOCAL_VIDEOS = 50;
 
 /** Id do arquivo no Drive para um item preservado, ou null se ainda não subiu. */
 export function driveFileIdFor(id: string, fileName?: string, sizeBytes?: number): string | null {
@@ -824,8 +825,14 @@ function evictOldLocalFiles(record: Record<string, string>): void {
       .slice(0, KEEP_RECENT_LOCAL_IMAGES)
       .map((item) => item.id),
   );
+  const keptVideos = new Set(
+    items
+      .filter((item) => item.kind === 'video')
+      .slice(0, KEEP_RECENT_LOCAL_VIDEOS)
+      .map((item) => item.id),
+  );
   for (const item of items) {
-    if (keptImages.has(item.id)) continue;
+    if (keptImages.has(item.id) || keptVideos.has(item.id)) continue;
     if (!record[item.id] && !record[ledgerKey(item.fileName, item.sizeBytes)]) continue;
     if (whenOf(item) >= cutoff) continue;
     try {

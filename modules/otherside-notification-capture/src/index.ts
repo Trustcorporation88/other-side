@@ -8,7 +8,15 @@ export type CapturedNotification = {
   receivedAt: number;
   packageName: string;
   isDemo: boolean;
-  audioStatus: 'not_applicable' | 'not_provided' | 'not_accessible' | 'accessible' | 'saved';
+  audioStatus:
+    | 'not_applicable'
+    | 'not_provided'
+    | 'not_accessible'
+    | 'accessible'
+    | 'saved'
+    | 'video_no_permission'
+    | 'video_not_downloaded'
+    | 'video_not_found';
   /** A mensagem foi apagada no WhatsApp depois de chegar numa notificação. */
   deleted?: boolean;
   /** Falso quando o WhatsApp só entregou o aviso de mensagem apagada, sem o texto. */
@@ -33,7 +41,11 @@ export type PreservedAudio = {
   originalModifiedAt: number;
   preservedAt: number;
   kind: 'audio' | 'image' | 'document' | 'video';
+  /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
+  messageId?: string;
 };
+
+export type VideoAccessStatus = 'full' | 'partial' | 'none';
 
 export type WhatsAppMediaItem = {
   id: string;
@@ -81,6 +93,8 @@ type NativeModule = {
   getPreservedAudios: () => PreservedAudio[];
   getAllWhatsAppMedia: () => Promise<WhatsAppMediaItem[]>;
   hasGalleryAccess: () => boolean;
+  getVideoAccessStatus?: () => VideoAccessStatus;
+  openAppSettings?: () => void;
   isOnWifi: () => boolean;
   isCharging: () => boolean;
   startGalleryWatch: () => void;
@@ -238,6 +252,24 @@ export function hasGalleryAccess(): boolean {
     return nativeModule?.hasGalleryAccess() ?? false;
   } catch (_error) {
     return false;
+  }
+}
+
+export function getVideoAccessStatus(): VideoAccessStatus {
+  try {
+    const status = nativeModule?.getVideoAccessStatus?.();
+    if (status === 'full' || status === 'partial' || status === 'none') return status;
+    return hasAllFilesAccess() || hasGalleryAccess() ? 'full' : 'none';
+  } catch (_error) {
+    return 'none';
+  }
+}
+
+export function openAppSettings(): void {
+  try {
+    nativeModule?.openAppSettings?.();
+  } catch (_error) {
+    // Opening app settings is best effort.
   }
 }
 

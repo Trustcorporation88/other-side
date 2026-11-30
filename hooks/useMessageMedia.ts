@@ -5,6 +5,7 @@ import { File, Paths } from 'expo-file-system';
 import {
   addAudioPreservedListener,
   addNotificationListener,
+  addNotificationsRestoredListener,
   getCapturedNotifications,
   getPreservedAudios,
   isNativeAvailable,
@@ -100,6 +101,7 @@ function toLinkMedia(item: PreservedAudio): LinkMedia {
     sizeBytes: item.sizeBytes,
     sourcePackage: item.sourcePackage,
     origin: item.origin,
+    messageId: item.messageId || undefined,
   };
 }
 
@@ -152,12 +154,14 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (!teardown && isNativeAvailable) {
     const notificationSubscription = addNotificationListener(refreshMessageMedia);
+    const restoredSubscription = addNotificationsRestoredListener(refreshMessageMedia);
     const mediaSubscription = addAudioPreservedListener(refreshMessageMedia);
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') refreshMessageMedia();
     });
     teardown = () => {
       notificationSubscription.remove();
+      restoredSubscription.remove();
       mediaSubscription.remove();
       appStateSubscription.remove();
     };

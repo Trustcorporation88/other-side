@@ -38,6 +38,7 @@ function media(id: string, fileName: string, kind: string, minutes: number, extr
     sizeBytes: extra.sizeBytes ?? 1000,
     sourcePackage: extra.sourcePackage ?? 'com.whatsapp',
     origin: extra.origin ?? 'received',
+    messageId: extra.messageId,
   };
 }
 
@@ -264,4 +265,91 @@ test('vídeo enviado liga no aviso de envio e o segundo entra na sequência', ()
   assert.deepEqual(videosForMessage(outgoing.id, links.senderByMedia, catalog), ['a', 'b']);
   assert.equal(links.senderByMedia.get('c')?.messageId, incoming.id);
   assert.equal(links.mediaByMessage.get(incoming.id), 'c');
+});
+
+test('reconhece grupo sem emoji, legendas com attachmentKind e frases novas', () => {
+  assert.equal(mediaKindOfMessage('João: Foto'), 'image');
+  assert.equal(mediaKindOfMessage('João: Mensagem de voz (0:12)'), 'audio');
+  assert.equal(mediaKindOfMessage('João: Vídeo (0:15)'), 'video');
+  assert.equal(mediaKindOfMessage('João: Enviou um vídeo'), 'video');
+  assert.equal(mediaKindOfMessage('📸 Foto'), 'image');
+  assert.equal(mediaKindOfMessage('🎙️ Mensagem de voz (1:02:03)'), 'audio');
+  assert.equal(mediaKindOfMessage('Mensagem de voz • 0:12'), 'audio');
+  assert.equal(mediaKindOfMessage('Enviou uma foto'), 'image');
+  assert.equal(mediaKindOfMessage('Sent a photo'), 'image');
+  assert.equal(mediaKindOfMessage('Sent a video'), 'video');
+  assert.equal(mediaKindOfMessage('Sent 2 videos'), 'video');
+  assert.equal(mediaKindOfMessage('Enviou um áudio'), 'audio');
+  assert.equal(mediaKindOfMessage('Vídeo: olha o gol'), 'video');
+  assert.equal(messageMediaKind('olha essa foto', 'image'), 'image');
+  assert.equal(messageMediaKind('ouve aí', 'audio'), 'audio');
+  assert.equal(messageMediaKind('segue o contrato', 'document'), 'document');
+});
+
+test('ligação direta por messageId vence data antiga no nome e agrupa múltiplos vídeos', () => {
+  const msg = message('msg-vid', 'Enviou 2 vídeos', 0, {
+    conversation: 'Amor',
+    sender: 'Amor',
+    outgoing: true,
+    attachmentKind: 'video',
+  });
+  const oldNamedA = media('v-old-a', 'VID_20261001_120000.mp4', 'video', 45, {
+    origin: 'sent',
+    messageId: 'msg-vid',
+  });
+  const oldNamedB = media('v-old-b', 'VID_20260915_090000.mp4', 'video', 46, {
+    origin: 'sent',
+    messageId: 'msg-vid',
+  });
+  const wrongAccount = media('v-biz', 'VID_20261001_120000.mp4', 'video', 0, {
+    origin: 'sent',
+    sourcePackage: 'com.whatsapp.w4b',
+    messageId: 'msg-vid',
+  });
+
+  const links = linkMessagesToMedia([msg], [oldNamedA, oldNamedB, wrongAccount]);
+  const catalog = new Map([oldNamedA, oldNamedB, wrongAccount].map((item) => [item.id, item]));
+  assert.equal(links.mediaByMessage.get('msg-vid'), 'v-old-a');
+  assert.deepEqual(videosForMessage('msg-vid', links.senderByMedia, catalog), ['v-old-a', 'v-old-b']);
+  assert.equal(links.senderByMedia.has('v-biz'), false);
+});
+
+test('vídeo encaminhado com data antiga no nome ainda liga pelo horário sem messageId', () => {
+  const msg = message('m-fwd', '🎥 Vídeo', 0);
+  const forwarded = media('fwd-vid', 'VID_20261010_081500.mp4', 'video', 0.2);
+  const links = linkMessagesToMedia([msg], [forwarded]);
+  assert.equal(links.mediaByMessage.get('m-fwd'), 'fwd-vid');
+});
+
+test('mesma mídia enviada do Business para o Pessoal liga cada uma na sua conta', () => {
+  const bizOutgoing = message('biz-out', 'Vídeo', 0, {
+    packageName: 'com.whatsapp.w4b',
+    conversation: 'Flávio',
+    sender: 'Flávio',
+    outgoing: true,
+    attachmentKind: 'video',
+  });
+  const personalIn = message('pers-in', '🎥 Vídeo', 0.1, {
+    packageName: 'com.whatsapp',
+    conversation: 'Empresa',
+    sender: 'Empresa',
+    outgoing: false,
+    attachmentKind: 'video',
+  });
+  const bizSentFile = media('f-biz', 'VID-20261114-WA0001.mp4', 'video', 0, {
+    sourcePackage: 'com.whatsapp.w4b',
+    origin: 'sent',
+    sizeBytes: 500_000,
+    messageId: 'biz-out',
+  });
+  const personalRecFile = media('f-pers', 'VID-20261114-WA0001.mp4', 'video', 0.2, {
+    sourcePackage: 'com.whatsapp',
+    origin: 'received',
+    sizeBytes: 500_000,
+    messageId: 'pers-in',
+  });
+
+  const links = linkMessagesToMedia([bizOutgoing, personalIn], [bizSentFile, personalRecFile]);
+  assert.equal(links.mediaByMessage.get('biz-out'), 'f-biz');
+  assert.equal(links.mediaByMessage.get('pers-in'), 'f-pers');
 });

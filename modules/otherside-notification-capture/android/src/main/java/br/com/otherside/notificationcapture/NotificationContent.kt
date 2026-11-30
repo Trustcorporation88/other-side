@@ -119,7 +119,11 @@ internal object NotificationContent {
       null
     }
     @Suppress("DEPRECATION")
-    val parcels = if (typed != null && typed.isNotEmpty()) typed else extras.getParcelableArray(key)
+    val parcels = if (typed != null && typed.isNotEmpty()) {
+      typed
+    } else {
+      runCatching { extras.getParcelableArray(key) }.getOrNull()
+    }
     return parcels?.mapNotNull { it as? Bundle }.orEmpty()
   }
 
@@ -139,12 +143,16 @@ internal object NotificationContent {
   )
 
   internal fun lineFromBundle(bundle: Bundle): MessagingLine? {
-    val rawText = bundle.getCharSequence("text")?.toString()?.replace("\uFFFC", "")?.trim().orEmpty()
-    val time = if (bundle.containsKey("time")) bundle.getLong("time") else 0L
-    val sender = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty().ifBlank {
-      personName(bundle)
-    }
-    val nested = bundle.getBundle("extras")
+    val rawText = runCatching { bundle.getCharSequence("text")?.toString() }.getOrNull()
+      ?.replace("\uFFFC", "")
+      ?.trim()
+      .orEmpty()
+    val time = runCatching { if (bundle.containsKey("time")) bundle.getLong("time") else 0L }.getOrDefault(0L)
+    val sender = runCatching { bundle.getCharSequence("sender")?.toString() }.getOrNull()
+      ?.trim()
+      .orEmpty()
+      .ifBlank { personName(bundle) }
+    val nested = runCatching { bundle.getBundle("extras") }.getOrNull()
     val dataUri = readUri(bundle, "uri").ifBlank { readUri(bundle, "dataUri") }
       .ifBlank { nested?.let { readUri(it, "uri") }.orEmpty() }
       .ifBlank { nested?.let { readUri(it, "dataUri") }.orEmpty() }
@@ -175,23 +183,30 @@ internal object NotificationContent {
   private fun readMime(bundle: Bundle): String {
     val keys = listOf("type", "dataMimeType", "mime", "mimeType")
     for (key in keys) {
-      val value = bundle.getString(key)?.trim().orEmpty().ifBlank {
-        bundle.getCharSequence(key)?.toString()?.trim().orEmpty()
-      }
+      val value = runCatching {
+        bundle.getString(key)?.trim().orEmpty().ifBlank {
+          bundle.getCharSequence(key)?.toString()?.trim().orEmpty()
+        }
+      }.getOrDefault("")
       if (value.isNotEmpty()) return value
     }
     return ""
   }
 
   private fun readUri(bundle: Bundle, key: String): String {
-    val typed = if (Build.VERSION.SDK_INT >= 33) {
-      bundle.getParcelable(key, android.net.Uri::class.java)
-    } else {
-      @Suppress("DEPRECATION")
-      bundle.getParcelable<android.net.Uri>(key)
-    }
+    val typed = runCatching {
+      if (Build.VERSION.SDK_INT >= 33) {
+        bundle.getParcelable(key, android.net.Uri::class.java)
+      } else {
+        @Suppress("DEPRECATION")
+        bundle.getParcelable<android.net.Uri>(key)
+      }
+    }.getOrNull()
     if (typed != null && typed != android.net.Uri.EMPTY) return typed.toString().trim()
-    val value = bundle.get(key) ?: return ""
+    val value = runCatching {
+      @Suppress("DEPRECATION")
+      bundle.get(key)
+    }.getOrNull() ?: return ""
     return when (value) {
       is android.net.Uri -> value.toString()
       is CharSequence -> value.toString()
@@ -218,8 +233,9 @@ internal object NotificationContent {
 
   private fun extraVideoUris(bundle: Bundle?, primary: String): List<Pair<String, String>> {
     if (bundle == null) return emptyList()
+    val keys = runCatching { bundle.keySet().toList() }.getOrDefault(emptyList())
     val found = ArrayList<Pair<String, String>>()
-    for (key in bundle.keySet()) {
+    for (key in keys) {
       if (key in skipUriKeys) continue
       val uri = readUri(bundle, key)
       if (!uri.startsWith("content:") && !uri.startsWith("file:")) continue

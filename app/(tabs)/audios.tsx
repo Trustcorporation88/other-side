@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -7,6 +7,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
@@ -68,11 +69,18 @@ export default function AudiosScreen() {
     supported,
     hasAccess,
     nativeAvailable,
+    refresh,
     requestAccess,
     remove: removeAudio,
     clearAll,
   } = usePreservedMedia('audio');
   const { senderByMedia } = useMessageMedia();
+
+  useFocusEffect(
+    useCallback(() => {
+      refresh();
+    }, [refresh]),
+  );
 
   const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
@@ -200,7 +208,7 @@ export default function AudiosScreen() {
             <Text style={styles.eyebrow}>OTHERSIDE</Text>
             <Text style={styles.title}>Áudios</Text>
           </View>
-          {hasAccess && audios.length > 0 && (
+          {audios.length > 0 && (
             <Pressable
               accessibilityRole="button"
               onPress={confirmClear}
@@ -229,7 +237,7 @@ export default function AudiosScreen() {
             title="Seu Android ainda não é compatível."
             description="A leitura da pasta de mídia do WhatsApp exige Android 11 ou superior. Em versões anteriores, o OtherSide não consegue acessar os arquivos de áudio."
           />
-        ) : !hasAccess ? (
+        ) : !hasAccess && audios.length === 0 ? (
           <GateCard
             tone="blue"
             label="ACESSO AOS ARQUIVOS"
@@ -251,6 +259,16 @@ export default function AudiosScreen() {
           </View>
         ) : (
           <View style={styles.list}>
+            {!hasAccess && (
+              <GateCard
+                tone="blue"
+                label="PERMISSÃO PENDENTE"
+                title="Autorize o acesso a todos os arquivos para novos áudios."
+                description="Os áudios já salvos continuam aqui. Para capturar novos arquivos direto da pasta do WhatsApp, libere o acesso a todos os arquivos."
+                actionLabel="Conceder acesso"
+                onPress={requestAccess}
+              />
+            )}
             {groupedAudios.map((group) => (
               <View key={group.key} style={styles.dayGroup}>
                 <Text style={styles.dayHeader}>{group.label}</Text>
