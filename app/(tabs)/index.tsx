@@ -12,19 +12,11 @@ import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import {
-  getVideoAccessStatus,
-  hasAllFilesAccess,
-  openAppSettings,
-  openNotificationSettings,
-  requestAllFilesAccess,
-  requestGalleryAccess,
-  startAudioPreservation,
-} from '@otherside/notification-capture';
+import { openNotificationSettings } from '@otherside/notification-capture';
 import { LinkifiedText } from '@/components/LinkifiedText';
-import { refreshMessageMedia, useMessageMedia } from '@/hooks/useMessageMedia';
+import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
-import { messageMediaKind, videosForMessage, type LinkableKind } from '@/lib/messageMedia';
+import { messageMediaKind, type LinkableKind } from '@/lib/messageMedia';
 import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
 import {
   normalizeWhatsAppPackage,
@@ -58,25 +50,11 @@ function getAudioStatusLabel(status: string) {
   return null;
 }
 
-const MEDIA_ACTIONS: Record<LinkableKind, { glyph: string; label: string }> = {
+const MEDIA_ACTIONS: Record<Exclude<LinkableKind, 'video'>, { glyph: string; label: string }> = {
   image: { glyph: '▢', label: 'Ver foto' },
   audio: { glyph: '▶', label: 'Ouvir áudio' },
   document: { glyph: '▣', label: 'Abrir documento' },
-  video: { glyph: '▶', label: 'Ver vídeo' },
 };
-
-function videoStatusLabel(status: string): string {
-  if (status === 'not_accessible') return 'O aviso tem um vídeo, mas não foi possível ler o arquivo.';
-  if (status === 'accessible') return 'O vídeo veio no aviso, mas não foi possível copiá-lo.';
-  if (status === 'video_no_permission') {
-    return 'Sem permissão para ler os vídeos do WhatsApp. Em Fotos e vídeos, escolha Permitir tudo.';
-  }
-  if (status === 'video_not_downloaded') {
-    return 'Ainda não encontrei o arquivo de vídeo no aparelho. Abra o vídeo no WhatsApp se o download automático estiver desligado.';
-  }
-  if (status === 'video_not_found') return 'Não encontrei o vídeo baixado no aparelho.';
-  return 'O WhatsApp não incluiu o arquivo de vídeo no aviso.';
-}
 
 function documentStatusLabel(status: string): string {
   if (status === 'document_not_downloaded') {
@@ -93,7 +71,7 @@ function documentStatusLabel(status: string): string {
 
 export default function MessagesScreen() {
   const router = useRouter();
-  const { mediaByMessage, senderByMedia, mediaById } = useMessageMedia();
+  const { mediaByMessage } = useMessageMedia();
   const [query, setQuery] = useState('');
   const [accountFilter, setAccountFilter] = useState<'all' | WhatsAppAccountId>('all');
   const { notifications, listenerEnabled, nativeAvailable, refresh } = useNotificationCapture();
@@ -118,22 +96,6 @@ export default function MessagesScreen() {
     }
 
     openNotificationSettings();
-    setTimeout(refresh, 700);
-  }
-
-  async function requestVideoPermission() {
-    if (!nativeAvailable) return;
-    const status = getVideoAccessStatus();
-    if (status === 'partial') {
-      openAppSettings();
-    } else if (!hasAllFilesAccess()) {
-      await requestGalleryAccess();
-      if (getVideoAccessStatus() !== 'full') {
-        requestAllFilesAccess();
-      }
-    }
-    startAudioPreservation();
-    refreshMessageMedia();
     setTimeout(refresh, 700);
   }
 
@@ -253,15 +215,11 @@ export default function MessagesScreen() {
           <View style={styles.messageList}>
             {filteredNotifications.map((notification) => {
               const mediaKind = messageMediaKind(notification.message, notification.attachmentKind);
-              const videoIds =
-                mediaKind === 'video' ? videosForMessage(notification.id, senderByMedia, mediaById) : [];
-              const mediaId =
-                videoIds.length > 0 ? videoIds[0] : mediaKind ? mediaByMessage.get(notification.id) : undefined;
-              const severalVideos = videoIds.length > 1;
-              const needsVideoPermission =
-                mediaKind === 'video' && !mediaId && notification.audioStatus === 'video_no_permission';
+              const actionKind =
+                mediaKind && mediaKind !== 'video' ? mediaKind : null;
+              const mediaId = actionKind ? mediaByMessage.get(notification.id) : undefined;
               const audioStatusLabel =
-                mediaKind === 'video' || mediaId ? null : getAudioStatusLabel(notification.audioStatus);
+                mediaId || !actionKind ? null : getAudioStatusLabel(notification.audioStatus);
               const openMedia = (id: string) => {
                 router.push({ pathname: '/media/[id]', params: { id } });
               };
@@ -285,55 +243,30 @@ export default function MessagesScreen() {
                   {audioStatusLabel ? (
                     <Text style={styles.audioDiagnostic}>{audioStatusLabel}</Text>
                   ) : null}
-                  {severalVideos ? (
-                    videoIds.map((id, index) => (
-                      <Pressable
-                        key={id}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Ver vídeo ${index + 1}`}
-                        onPress={() => openMedia(id)}
-                        style={({ pressed }) => [styles.mediaAction, pressed && styles.pressed]}>
-                        <Text style={styles.mediaActionText}>▶  Ver vídeo {index + 1}</Text>
-                        <Text style={styles.mediaActionArrow}>›</Text>
-                      </Pressable>
-                    ))
-                  ) : mediaKind && mediaId ? (
+                  {actionKind && mediaId ? (
                     <View style={styles.mediaAction}>
                       <Text style={styles.mediaActionText}>
-                        {MEDIA_ACTIONS[mediaKind].glyph}  {MEDIA_ACTIONS[mediaKind].label}
+                        {MEDIA_ACTIONS[actionKind].glyph}  {MEDIA_ACTIONS[actionKind].label}
                       </Text>
                       <Text style={styles.mediaActionArrow}>›</Text>
                     </View>
-                  ) : needsVideoPermission ? (
-                    <View>
-                      <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => void requestVideoPermission()}
-                        style={({ pressed }) => [styles.mediaAction, pressed && styles.pressed]}>
-                        <Text style={styles.mediaActionText}>Permitir acesso aos vídeos</Text>
-                        <Text style={styles.mediaActionArrow}>↗</Text>
-                      </Pressable>
-                    </View>
-                  ) : mediaKind === 'video' && notification.audioStatus !== 'saved' ? (
-                    <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
-                  ) : mediaKind === 'document' && notification.audioStatus !== 'saved' ? (
+                  ) : actionKind === 'document' && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>{documentStatusLabel(notification.audioStatus)}</Text>
-                  ) : mediaKind && notification.audioStatus === 'saved' && !mediaId ? (
+                  ) : actionKind && notification.audioStatus === 'saved' && !mediaId ? (
                     <Text style={styles.mediaMissing}>
                       Mídia preservada — abra na aba{' '}
-                      {mediaKind === 'audio' ? 'Áudios' : mediaKind === 'document' ? 'Docs' : 'Fotos'}.
+                      {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
                     </Text>
-                  ) : mediaKind && notification.audioStatus !== 'saved' ? (
+                  ) : actionKind && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>
-                      {notification.attachmentKind
-                        ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos / Docs e, em Ajustes, as permissões de arquivos e de fotos/vídeos.'
+                      {notification.attachmentKind && notification.attachmentKind !== 'video'
+                        ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos / Docs e, em Ajustes, as permissões de arquivos e de fotos.'
                         : 'Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).'}
                     </Text>
-                  ) : mediaKind && !mediaId ? (
+                  ) : actionKind && !mediaId ? (
                     <Text style={styles.mediaMissing}>
                       Mídia preservada — abra na aba{' '}
-                      {mediaKind === 'audio' ? 'Áudios' : mediaKind === 'document' ? 'Docs' : 'Fotos'}.
+                      {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
                     </Text>
                   ) : null}
                   <Text style={styles.messageMeta}>
@@ -341,18 +274,11 @@ export default function MessagesScreen() {
                   </Text>
                 </>
               );
-              if (severalVideos || needsVideoPermission) {
-                return (
-                  <View key={notification.id} style={styles.messageCard}>
-                    {body}
-                  </View>
-                );
-              }
               return (
                 <Pressable
                   key={notification.id}
                   accessibilityRole={mediaId ? 'button' : undefined}
-                  accessibilityLabel={mediaId && mediaKind ? MEDIA_ACTIONS[mediaKind].label : undefined}
+                  accessibilityLabel={mediaId && actionKind ? MEDIA_ACTIONS[actionKind].label : undefined}
                   disabled={!mediaId}
                   onPress={() => {
                     if (mediaId) openMedia(mediaId);

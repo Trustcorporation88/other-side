@@ -54,19 +54,20 @@ test('reconhece foto, áudio e documento pelo texto do aviso', () => {
   assert.equal(mediaKindOfMessage('Bia: 📷 Foto'), 'image');
   assert.equal(mediaKindOfMessage('bom dia, manda a foto'), null);
   assert.equal(mediaKindOfMessage('📷 Visualização única'), null);
-  assert.equal(mediaKindOfMessage('📷 Enviou 4 vídeos'), 'video');
-  assert.equal(mediaKindOfMessage('Enviou um vídeo'), 'video');
-  assert.equal(mediaKindOfMessage('🎥 Vídeo (0:12)'), 'video');
-  assert.equal(mediaKindOfMessage('Vídeo • 0:12'), 'video');
-  assert.equal(mediaKindOfMessage('Vídeo (1:02:03)'), 'video');
-  assert.equal(mediaKindOfMessage('📷 Vídeo'), 'video');
-  assert.equal(mediaKindOfMessage('Bia: 📷 Enviou 4 vídeos'), 'video');
+  // Vídeo desligado: texto de vídeo não vira mídia ligável (cartão fica só texto).
+  assert.equal(mediaKindOfMessage('📷 Enviou 4 vídeos'), null);
+  assert.equal(mediaKindOfMessage('Enviou um vídeo'), null);
+  assert.equal(mediaKindOfMessage('🎥 Vídeo (0:12)'), null);
+  assert.equal(mediaKindOfMessage('Vídeo • 0:12'), null);
+  assert.equal(mediaKindOfMessage('Vídeo (1:02:03)'), null);
+  assert.equal(mediaKindOfMessage('📷 Vídeo'), null);
+  assert.equal(mediaKindOfMessage('Bia: 📷 Enviou 4 vídeos'), null);
   assert.equal(mediaKindOfMessage('📷 Enviou 4 fotos'), 'image');
   assert.equal(mediaKindOfMessage('bom dia, manda o vídeo'), null);
   assert.equal(mediaKindOfMessage('vídeo omitido'), null);
-  assert.equal(messageMediaKind('olha o jogo', 'video'), 'video');
+  assert.equal(messageMediaKind('olha o jogo', 'video'), null);
   assert.equal(messageMediaKind('olha o jogo'), null);
-  assert.equal(messageMediaKind('📷 Foto', 'video'), 'video');
+  assert.equal(messageMediaKind('📷 Foto', 'video'), null);
   assert.equal(messageMediaKind('📷 Foto'), 'image');
 });
 
@@ -207,7 +208,7 @@ test('nota de voz sem nome de arquivo liga pelo horário e não cruza de conta',
   assert.equal(links.senderByMedia.get('voz')?.sender, 'Alexandre Corretor');
 });
 
-test('enviou 4 vídeos liga cada arquivo copiado e não cruza de conta', () => {
+test('enviou 4 vídeos não liga arquivo com vídeo desligado', () => {
   const links = linkMessagesToMedia(
     [
       message('grupo', '📷 Enviou 4 vídeos', 0, {
@@ -219,22 +220,10 @@ test('enviou 4 vídeos liga cada arquivo copiado e não cruza de conta', () => {
     [
       media('v1', 'VID-20261114-WA0001.mp4', 'video', 0, { sourcePackage: 'com.whatsapp.w4b' }),
       media('v2', 'VID-20261114-WA0002.mp4', 'video', 0.05, { sourcePackage: 'com.whatsapp.w4b' }),
-      media('v3', 'VID-20261114-WA0003.mp4', 'video', 0.1, { sourcePackage: 'com.whatsapp.w4b' }),
-      media('v4', 'video-abcd.mp4', 'video', 0.15, { sourcePackage: 'com.whatsapp.w4b' }),
-      media('pessoal', 'VID-20261114-WA0009.mp4', 'video', 0, { sourcePackage: 'com.whatsapp' }),
-      media('longe', 'VID-20261114-WA0010.mp4', 'video', 20, { sourcePackage: 'com.whatsapp.w4b' }),
     ],
   );
-  assert.equal(links.mediaByMessage.get('grupo'), 'v1');
-  const catalog = new Map(
-    ['v1', 'v2', 'v3', 'v4', 'pessoal', 'longe'].map((id) => [id, { kind: 'video', moment: 0 }]),
-  );
-  catalog.set('v2', { kind: 'video', moment: 1 });
-  catalog.set('v3', { kind: 'video', moment: 2 });
-  catalog.set('v4', { kind: 'video', moment: 3 });
-  assert.deepEqual(videosForMessage('grupo', links.senderByMedia, catalog), ['v1', 'v2', 'v3', 'v4']);
-  assert.equal(links.senderByMedia.has('pessoal'), false);
-  assert.equal(links.senderByMedia.has('longe'), false);
+  assert.equal(links.mediaByMessage.has('grupo'), false);
+  assert.deepEqual(videosForMessage('grupo', links.senderByMedia, new Map()), []);
 });
 
 test('aviso só com o texto não ganha vídeo inventado', () => {
@@ -246,12 +235,12 @@ test('aviso só com o texto não ganha vídeo inventado', () => {
   assert.deepEqual(videosForMessage('so-texto', links.senderByMedia, new Map()), []);
 });
 
-test('legenda com anexo de vídeo liga o arquivo copiado', () => {
+test('legenda com anexo de vídeo não liga com vídeo desligado', () => {
   const links = linkMessagesToMedia(
     [message('legenda', 'olha o jogo', 0, { packageName: 'com.whatsapp', attachmentKind: 'video' })],
     [media('clip', 'VID-20261114-WA0008.mp4', 'video', 0.1)],
   );
-  assert.equal(links.mediaByMessage.get('legenda'), 'clip');
+  assert.equal(links.mediaByMessage.has('legenda'), false);
 });
 
 test('rótulo do remetente inclui o grupo só quando difere', () => {
@@ -273,7 +262,7 @@ test('cópia cortada trocada pela inteira mantém a ligação e o remetente', ()
   assert.equal(later.mediaById.has('cortada'), false);
 });
 
-test('vídeo enviado liga no aviso de envio e o segundo entra na sequência', () => {
+test('vídeo enviado não liga com vídeo desligado', () => {
   const outgoing = message('envio', 'Enviou 2 vídeos', 0, {
     conversation: 'Amor',
     sender: 'Amor',
@@ -286,29 +275,26 @@ test('vídeo enviado liga no aviso de envio e o segundo entra na sequência', ()
     attachmentKind: 'video',
   });
   const sentA = media('a', 'VID-A.mp4', 'video', 0.1, { origin: 'sent' });
-  const sentB = media('b', 'VID-B.mp4', 'video', 0.2, { origin: 'sent' });
   const received = media('c', 'VID-C.mp4', 'video', 0.1, { origin: 'received' });
-  const links = linkMessagesToMedia([outgoing, incoming], [sentA, sentB, received]);
-  const catalog = new Map([sentA, sentB, received].map((item) => [item.id, item]));
-  assert.deepEqual(videosForMessage(outgoing.id, links.senderByMedia, catalog), ['a', 'b']);
-  assert.equal(links.senderByMedia.get('c')?.messageId, incoming.id);
-  assert.equal(links.mediaByMessage.get(incoming.id), 'c');
+  const links = linkMessagesToMedia([outgoing, incoming], [sentA, received]);
+  assert.equal(links.mediaByMessage.has(outgoing.id), false);
+  assert.equal(links.mediaByMessage.has(incoming.id), false);
 });
 
 test('reconhece grupo sem emoji, legendas com attachmentKind e frases novas', () => {
   assert.equal(mediaKindOfMessage('João: Foto'), 'image');
   assert.equal(mediaKindOfMessage('João: Mensagem de voz (0:12)'), 'audio');
-  assert.equal(mediaKindOfMessage('João: Vídeo (0:15)'), 'video');
-  assert.equal(mediaKindOfMessage('João: Enviou um vídeo'), 'video');
+  assert.equal(mediaKindOfMessage('João: Vídeo (0:15)'), null);
+  assert.equal(mediaKindOfMessage('João: Enviou um vídeo'), null);
   assert.equal(mediaKindOfMessage('📸 Foto'), 'image');
   assert.equal(mediaKindOfMessage('🎙️ Mensagem de voz (1:02:03)'), 'audio');
   assert.equal(mediaKindOfMessage('Mensagem de voz • 0:12'), 'audio');
   assert.equal(mediaKindOfMessage('Enviou uma foto'), 'image');
   assert.equal(mediaKindOfMessage('Sent a photo'), 'image');
-  assert.equal(mediaKindOfMessage('Sent a video'), 'video');
-  assert.equal(mediaKindOfMessage('Sent 2 videos'), 'video');
+  assert.equal(mediaKindOfMessage('Sent a video'), null);
+  assert.equal(mediaKindOfMessage('Sent 2 videos'), null);
   assert.equal(mediaKindOfMessage('Enviou um áudio'), 'audio');
-  assert.equal(mediaKindOfMessage('Vídeo: olha o gol'), 'video');
+  assert.equal(mediaKindOfMessage('Vídeo: olha o gol'), null);
   assert.equal(messageMediaKind('olha essa foto', 'image'), 'image');
   assert.equal(messageMediaKind('ouve aí', 'audio'), 'audio');
   assert.equal(messageMediaKind('segue o contrato', 'document'), 'document');
@@ -342,11 +328,11 @@ test('ligação direta por messageId vence data antiga no nome e agrupa múltipl
   assert.equal(links.senderByMedia.has('v-biz'), false);
 });
 
-test('vídeo encaminhado com data antiga no nome ainda liga pelo horário sem messageId', () => {
+test('vídeo encaminhado não liga com vídeo desligado', () => {
   const msg = message('m-fwd', '🎥 Vídeo', 0);
   const forwarded = media('fwd-vid', 'VID_20261010_081500.mp4', 'video', 0.2);
   const links = linkMessagesToMedia([msg], [forwarded]);
-  assert.equal(links.mediaByMessage.get('m-fwd'), 'fwd-vid');
+  assert.equal(links.mediaByMessage.has('m-fwd'), false);
 });
 
 test('foto e áudio com messageId direto aparecem ligados no cartão mesmo sem emoji no texto', () => {
@@ -411,16 +397,16 @@ test('áudio PTT e documento com mtime antigo ligam pelo horário da cópia', ()
   assert.equal(links.mediaByMessage.get('doc-1'), 'pdf');
 });
 
-test('vídeo sem messageId liga pelo preservedAt e aparece para o cartão', () => {
+test('vídeo sem messageId não liga com vídeo desligado', () => {
   const card = message('vid-1', '🎥 Vídeo', 0, { attachmentKind: 'video' });
   const file = media('vfile', 'VID-20261001-WA0001.mp4', 'video', -5 * 24 * 60, {
     preservedAt: BASE + 2 * MIN,
   });
   const links = linkMessagesToMedia([card], [file]);
-  assert.equal(links.mediaByMessage.get('vid-1'), 'vfile');
+  assert.equal(links.mediaByMessage.has('vid-1'), false);
 });
 
-test('mesma mídia enviada do Business para o Pessoal liga cada uma na sua conta', () => {
+test('messageId de vídeo antigo ainda indexa no mapa mas o cartão não usa (vídeo desligado)', () => {
   const bizOutgoing = message('biz-out', 'Vídeo', 0, {
     packageName: 'com.whatsapp.w4b',
     conversation: 'Flávio',
@@ -449,6 +435,8 @@ test('mesma mídia enviada do Business para o Pessoal liga cada uma na sua conta
   });
 
   const links = linkMessagesToMedia([bizOutgoing, personalIn], [bizSentFile, personalRecFile]);
+  // Ligação nativa por messageId permanece no índice; a UI ignora kind video.
   assert.equal(links.mediaByMessage.get('biz-out'), 'f-biz');
   assert.equal(links.mediaByMessage.get('pers-in'), 'f-pers');
+  assert.equal(messageMediaKind(bizOutgoing.message, 'video'), null);
 });

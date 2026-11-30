@@ -130,7 +130,7 @@ function recompute(): void {
       attachmentKind: item.attachmentKind || undefined,
       outgoing: item.outgoing === true,
     }));
-  const preserved = getPreservedAudios();
+  const preserved = getPreservedAudios().filter((item) => item.kind !== 'video');
   const merged = mergeLinks(messages, preserved.map(toLinkMedia), readStored());
   writeStored(merged.stored);
 

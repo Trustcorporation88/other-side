@@ -14,6 +14,12 @@
 
 export type LinkableKind = 'image' | 'audio' | 'document' | 'video';
 
+/**
+ * Vídeo desligado no app: avisos continuam como texto; sem captura, ligação, aba Vídeos
+ * nem status "ainda não baixado". Arquivos já salvos / Drive não são apagados.
+ */
+export const VIDEO_CAPTURE_ENABLED = false;
+
 export type LinkMessage = {
   id: string;
   conversation: string;
@@ -118,7 +124,9 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
   if (AUDIO_EMOJI.test(body)) return 'audio';
   // "📷 Enviou 4 vídeos" usa o emoji de foto. O texto é que diz que é vídeo.
   const plain = stripDecorations(body);
-  if (VIDEO_EMOJI.test(body) || VIDEO_CAPTION.test(body) || VIDEO_LINE.test(plain)) return 'video';
+  if (VIDEO_EMOJI.test(body) || VIDEO_CAPTION.test(body) || VIDEO_LINE.test(plain)) {
+    return VIDEO_CAPTURE_ENABLED ? 'video' : null;
+  }
   if (IMAGE_EMOJI.test(body)) return 'image';
   if (DOCUMENT_WORDS.test(plain)) return 'document';
   if (AUDIO_WORDS.test(plain)) return 'audio';
@@ -130,7 +138,9 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
 export function messageMediaKind(message: string, attachmentKind?: string): LinkableKind | null {
   const fromText = mediaKindOfMessage(message);
   // O arquivo copiado manda quando o aviso usou o emoji de foto num vídeo de verdade.
-  if (attachmentKind === 'video' && fromText !== 'audio' && fromText !== 'document') return 'video';
+  if (attachmentKind === 'video' && fromText !== 'audio' && fromText !== 'document') {
+    return VIDEO_CAPTURE_ENABLED ? 'video' : null;
+  }
   if (fromText) return fromText;
   if (attachmentKind === 'image' || attachmentKind === 'audio' || attachmentKind === 'document') {
     return attachmentKind;

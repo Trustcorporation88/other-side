@@ -39,7 +39,7 @@ jobs:
         run: python3 scripts/verify_module_manifest.py
 
       - name: Upload identity tests
-        run: node --experimental-strip-types --test scripts/test_upload_identity.ts scripts/test_recent_documents.ts scripts/test_media_date.ts scripts/test_whatsapp_account.ts scripts/test_backup_audit.ts scripts/test_message_restore.ts
+        run: node --experimental-strip-types --test scripts/test_upload_identity.ts scripts/test_recent_documents.ts scripts/test_media_date.ts scripts/test_whatsapp_account.ts scripts/test_backup_audit.ts scripts/test_message_restore.ts scripts/test_video_drive_upload.ts
 
       - name: Packaging regression tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v

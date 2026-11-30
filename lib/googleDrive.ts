@@ -279,7 +279,11 @@ export async function trashFile(token: string, fileId: string): Promise<void> {
   }
 }
 
-/** Cria o arquivo (metadados) e envia os bytes. Carimba a data original. Devolve o id ou null. */
+/**
+ * Cria o arquivo e envia os bytes. Carimba a data original. Devolve o id ou null.
+ * Com `resumable` (vídeos grandes): inicia sessão uploadType=resumable e manda o
+ * arquivo inteiro no PUT — se a rede cair, não deixa stub vazio; a próxima sync retoma.
+ */
 export async function uploadLocalFile(
   token: string,
   params: {
@@ -289,6 +293,7 @@ export async function uploadLocalFile(
     folderId: string;
     appId: string;
     modifiedTime?: string;
+    resumable?: boolean;
   },
 ): Promise<string | null> {
   try {
@@ -298,6 +303,10 @@ export async function uploadLocalFile(
       appProperties: { otherside: params.appId },
     };
     if (params.modifiedTime) metadata.modifiedTime = params.modifiedTime;
+
+    if (params.resumable) {
+      return await uploadResumable(token, params.fileUri, params.mimeType, metadata, params.modifiedTime);
+    }
 
     const metaRes = await driveFetch(token, 'files?fields=id', {
       method: 'POST',
@@ -324,6 +333,65 @@ export async function uploadLocalFile(
       });
     }
     return meta.id;
+  } catch (_error) {
+    return null;
+  }
+}
+
+/** Sessão resumable do Drive: adequada a MP4 grandes; falha não cria arquivo incompleto no Drive. */
+async function uploadResumable(
+  token: string,
+  fileUri: string,
+  mimeType: string,
+  metadata: Record<string, unknown>,
+  modifiedTime?: string,
+): Promise<string | null> {
+  try {
+    const init = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': mimeType,
+        },
+        body: JSON.stringify(metadata),
+      },
+    );
+    if (!init.ok) return null;
+    const sessionUri = init.headers.get('Location');
+    if (!sessionUri) return null;
+
+    const file = new File(fileUri);
+    const result = await file.upload(sessionUri, {
+      httpMethod: 'PUT',
+      uploadType: UploadType.BINARY_CONTENT,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': mimeType,
+      },
+      mimeType,
+    });
+    if (result.status < 200 || result.status >= 300) return null;
+
+    let fileId: string | null = null;
+    try {
+      const body = JSON.parse(result.body) as { id?: string };
+      fileId = body.id ?? null;
+    } catch (_error) {
+      return null;
+    }
+    if (!fileId) return null;
+
+    if (modifiedTime) {
+      await driveFetch(token, `files/${fileId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modifiedTime }),
+      });
+    }
+    return fileId;
   } catch (_error) {
     return null;
   }
