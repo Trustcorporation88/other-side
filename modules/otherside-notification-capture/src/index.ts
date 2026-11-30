@@ -109,6 +109,7 @@ type NativeModule = {
   getOriginalMediaUri?: (id: string) => string | null;
   deletePreservedAudio: (id: string) => void;
   clearPreservedAudios: () => void;
+  buildMediaDiagnosticReport?: (appVersion: string, versionCode: number) => Promise<string>;
 };
 
 const nativeModule = (() => {
@@ -396,5 +397,19 @@ export function addAudioPreservedListener(listener: (audio: PreservedAudio) => v
     return nativeModule?.addListener('onAudioPreserved', listener) ?? { remove: () => undefined };
   } catch (_error) {
     return { remove: () => undefined };
+  }
+}
+
+/** Relatório texto-plano para compartilhar (Diagnóstico em Ajustes). */
+export async function buildMediaDiagnosticReport(
+  appVersion: string,
+  versionCode: number
+): Promise<string> {
+  try {
+    const build = nativeModule?.buildMediaDiagnosticReport;
+    if (!build) return '';
+    return (await build(appVersion, versionCode)) || '';
+  } catch (_error) {
+    return '';
   }
 }

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, AppState, Pressable, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 import { useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  buildMediaDiagnosticReport,
   getVideoAccessStatus,
   hasAllFilesAccess,
   openAppSettings,
@@ -91,6 +92,9 @@ export default function SettingsScreen() {
 
         <MediaPermissionsCard nativeAvailable={nativeAvailable} />
 
+        <Text style={styles.sectionLabel}>SUPORTE</Text>
+        <DiagnosticCard nativeAvailable={nativeAvailable} />
+
         <Text style={styles.sectionLabel}>BACKUP</Text>
         <DriveBackupCard drive={drive} />
         <BackupAuditCard drive={drive} />
@@ -122,6 +126,68 @@ export default function SettingsScreen() {
         </Text>
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+function DiagnosticCard({ nativeAvailable }: { nativeAvailable: boolean }) {
+  const [busy, setBusy] = useState(false);
+
+  async function shareDiagnostic() {
+    if (!nativeAvailable) {
+      Alert.alert(
+        'Build Android necessário',
+        'O Diagnóstico só funciona no APK do OtherSide, não no Expo Go.',
+      );
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    try {
+      const version = Constants.expoConfig?.version ?? '0';
+      const versionCode = Number(Constants.expoConfig?.android?.versionCode ?? 0);
+      const report = await buildMediaDiagnosticReport(version, versionCode);
+      if (!report.trim()) {
+        Alert.alert('Diagnóstico indisponível', 'Não foi possível montar o relatório neste aparelho.');
+        return;
+      }
+      await Share.share({
+        message: report,
+        title: 'OtherSide Diagnóstico',
+      });
+    } catch (_error) {
+      Alert.alert('Falha ao compartilhar', 'Tente de novo em alguns segundos.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.cardHeader}>
+        <View style={styles.cardIcon}>
+          <View style={styles.cardIconDot} />
+        </View>
+        <View style={styles.cardHeaderCopy}>
+          <Text style={styles.cardTitle}>Diagnóstico</Text>
+          <Text style={styles.cardSubtitle}>Relatório para suporte</Text>
+        </View>
+      </View>
+      <Text style={styles.cardDescription}>
+        Gera um texto com versão, permissões, pastas do WhatsApp, MediaStore, avisos recentes e
+        estado da captura — sem mensagens completas, telefones ou tokens. Envie pelo WhatsApp, Drive
+        ou e-mail.
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={() => void shareDiagnostic()}
+        style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed, busy && styles.pressed]}>
+        <Text style={styles.secondaryButtonText}>
+          {busy ? 'Montando relatório…' : 'Gerar e compartilhar'}
+        </Text>
+        <Text style={styles.secondaryButtonArrow}>↗</Text>
+      </Pressable>
+    </View>
   );
 }
 

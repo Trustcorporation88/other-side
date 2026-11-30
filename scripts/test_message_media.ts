@@ -470,3 +470,35 @@ test('messageId de vídeo antigo ainda indexa no mapa mas o cartão não usa (v�
   assert.equal(links.mediaByMessage.get('pers-in'), 'f-pers');
   assert.equal(messageMediaKind(bizOutgoing.message, 'video'), null);
 });
+
+test('Business grupo: Enviou uma foto liga por messageId (carimbo nativo pós-#54)', () => {
+  const card = message('grp-foto', '📷 Enviou uma foto', 0, {
+    conversation: 'Sapato de futebol brasileiro grupo vip Grupo 1',
+    sender: 'Moira Younan (Vendedor chines)',
+    packageName: 'com.whatsapp.w4b',
+    attachmentKind: 'image',
+  });
+  const file = media('img-grp', 'IMG-20261114-WA0042.jpg', 'image', 0.2, {
+    sourcePackage: 'com.whatsapp.w4b',
+    origin: 'received',
+    messageId: 'grp-foto',
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('grp-foto'), 'img-grp');
+});
+
+test('Business grupo: Enviou uma foto liga por horário quando a cópia não tem messageId', () => {
+  const card = message('grp-foto-2', '📷 Enviou uma foto', 0, {
+    conversation: 'Sapato de futebol brasileiro grupo vip Grupo 1',
+    sender: 'Moira Younan (Vendedor chines)',
+    packageName: 'com.whatsapp.w4b',
+    attachmentKind: 'image',
+  });
+  const file = media('img-near', 'IMG-20261114-WA0043.jpg', 'image', 0.5, {
+    sourcePackage: 'com.whatsapp.w4b',
+    origin: 'received',
+    preservedAt: BASE + 1 * MIN,
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('grp-foto-2'), 'img-near');
+});
