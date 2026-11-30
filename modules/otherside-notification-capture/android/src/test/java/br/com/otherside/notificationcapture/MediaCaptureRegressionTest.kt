@@ -230,4 +230,32 @@ class MediaCaptureRegressionTest {
     ).media
     assertNull(rejected)
   }
+
+  @Test
+  fun `foto do aviso atualiza messageId mesmo quando o id do cartao muda`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(24) { 2 }
+
+    val draft = WhatsAppAudioPreserver.writeNotificationMedia(
+      context,
+      IncomingAudio(
+        uri = "content://com.whatsapp.provider.media/item/img-draft",
+        mimeType = "image/jpeg",
+        packageName = "com.whatsapp",
+        receivedAt = 1_700_000_000_100L,
+        messageId = "draft-photo",
+        kind = PreservedAudio.KIND_IMAGE,
+      ),
+      displayName = "IMG-20261130-WA0099.jpg",
+      input = ByteArrayInputStream(jpeg),
+    ).media
+    assertNotNull(draft)
+    assertEquals("draft-photo", draft?.messageId)
+
+    WhatsAppAudioPreserver.updateNotificationMediaMessageId(context, draft!!.id, "final-photo")
+    val updated = PreservedAudioStore.find(context, draft.id)
+    assertEquals("final-photo", updated?.messageId)
+    assertEquals("final-photo", updated?.toMap()?.get("messageId"))
+  }
 }

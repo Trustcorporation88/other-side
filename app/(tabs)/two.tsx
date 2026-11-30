@@ -610,9 +610,9 @@ function MediaPermissionsCard({ nativeAvailable }: { nativeAvailable: boolean })
         <View style={[styles.warningDot, ready && styles.activeDot]} />
       </View>
       <Text style={styles.cardDescription}>
-        Para copiar fotos, notas de voz, documentos e vídeos direto das pastas do WhatsApp (e exibir
-        o botão de abrir nos cartões), o Android pede “Acesso a todos os arquivos” e “Permitir tudo”
-        em Fotos e vídeos.
+        Fotos e áudios que vêm no aviso são copiados na hora. Para notas de voz, documentos e vídeos
+        nas pastas do WhatsApp (e o botão de abrir nos cartões), o Android pede “Acesso a todos os
+        arquivos” e “Permitir tudo” em Fotos e vídeos — não escolha só algumas fotos.
       </Text>
       {nativeAvailable && !allFiles && (
         <Pressable

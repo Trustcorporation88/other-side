@@ -114,7 +114,19 @@ function recompute(): void {
     return;
   }
   // A cópia do aviso fica no app. Não depende da permissão da pasta do WhatsApp.
-  const messages = getCapturedNotifications().filter((item) => !isWhatsAppProgressNotice(item));
+  // Mapeia campos explícitos para a ligação (attachmentKind / outgoing / messageId).
+  const messages = getCapturedNotifications()
+    .filter((item) => !isWhatsAppProgressNotice(item))
+    .map((item) => ({
+      id: item.id,
+      conversation: item.conversation,
+      sender: item.sender,
+      message: item.message,
+      receivedAt: item.receivedAt,
+      packageName: item.packageName,
+      attachmentKind: item.attachmentKind || undefined,
+      outgoing: item.outgoing === true,
+    }));
   const preserved = getPreservedAudios();
   const merged = mergeLinks(messages, preserved.map(toLinkMedia), readStored());
   writeStored(merged.stored);

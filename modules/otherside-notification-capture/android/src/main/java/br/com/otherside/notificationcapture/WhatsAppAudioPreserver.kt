@@ -140,9 +140,10 @@ internal object WhatsAppAudioPreserver {
         if (isSupported()) {
           val roots = ensureObservers(appContext)
           if (roots.isNotEmpty()) scanExisting(appContext, roots)
-        } else {
-          scanMediaStoreFallback(appContext)
         }
+        // MediaStore complementa o FileObserver (FUSE/inotify perde eventos) e cobre
+        // aparelhos sem MANAGE_EXTERNAL_STORAGE mas com READ_MEDIA_*.
+        scanMediaStoreFallback(appContext)
       } finally {
         scanQueued.set(false)
       }
@@ -236,8 +237,8 @@ internal object WhatsAppAudioPreserver {
   }
 
   /**
-   * Reserva para aparelhos sem "Acesso a todos os arquivos": lê fotos e áudios recentes
-   * do WhatsApp que o Android expôs no MediaStore quando as permissões de mídia estão ativas.
+   * Lê fotos e áudios recentes do WhatsApp no MediaStore quando READ_MEDIA_* está ativo.
+   * Complementa o FileObserver (com ou sem MANAGE_EXTERNAL_STORAGE).
    */
   private fun scanMediaStoreFallback(context: Context) {
     if (canReadMediaImages(context)) {
@@ -817,8 +818,9 @@ internal object WhatsAppAudioPreserver {
   }
 
   /**
-   * Reserva quando não há acesso a todos os arquivos: copia a imagem do próprio aviso
-   * (somente se os bytes forem realmente de imagem) para a foto aparecer no cartão e na aba Fotos.
+   * Copia a imagem do próprio aviso (somente se os bytes forem realmente de imagem)
+   * para a foto aparecer no cartão e na aba Fotos — com ou sem MANAGE_EXTERNAL_STORAGE.
+   * A pasta do WhatsApp continua como rede de segurança quando o aviso não traz URI.
    */
   fun saveNotificationImage(
     context: Context,
