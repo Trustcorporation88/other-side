@@ -31,7 +31,12 @@ internal object NoticeDocumentMatch {
     "^(?:foto|imagem|photo|image|v[ií]deo|[áa]udio|mensagem de voz|nota de voz|documento|document)$",
     RegexOption.IGNORE_CASE,
   )
-  private val PAGE_SUFFIX = Regex("""\s*[(•·]\s*\d+\s*(?:p[áa]ginas?|pages?)\)?\s*$""", RegexOption.IGNORE_CASE)
+  private val PAGE_SUFFIX = Regex(
+    """\s*[(（•·]\s*\d+\s*(?:p[áa]ginas?|pages?)\s*[)）]?\s*$""",
+    RegexOption.IGNORE_CASE,
+  )
+  /** Só o contador de cópia do WhatsApp: "arquivo (1).pdf", não o "-2" de "documento-2.pdf". */
+  private val COPY_COUNTER = Regex("""\s*\(\d+\)$""")
 
   data class Notice(
     val packageName: String,
@@ -57,6 +62,23 @@ internal object NoticeDocumentMatch {
     return latest
   }
 
+  /** Aviso sem o sufixo " (1 página)" / " (N pages)" — evita cartão duplicado. */
+  fun messageForDedup(message: String): String {
+    val body = bodyOf(message)
+    if (!DOC_EMOJI.containsMatchIn(body) && !DOC_LABEL.matches(body.trim())) {
+      return message
+    }
+    val stripped = body.replace(PAGE_SUFFIX, "").trim()
+    if (stripped == body) return message
+    val latest = message.lineSequence().lastOrNull()?.trim().orEmpty()
+    val colon = latest.indexOf(": ")
+    return if (colon in 1..59 && !MEDIA_PREFIX.matches(latest.substring(0, colon).trim())) {
+      latest.substring(0, colon + 2) + stripped
+    } else {
+      stripped
+    }
+  }
+
   /** Nome do arquivo no aviso ("📄 Contrato.pdf"), se houver. */
   fun fileNameFromMessage(message: String): String? {
     val body = bodyOf(message)
@@ -70,15 +92,16 @@ internal object NoticeDocumentMatch {
   }
 
   /**
-   * Nome comparável: minúsculo, sem extensão, "_" como espaço, sem "(1)"/"-1" de cópia.
-   * Assim "Boleto 11_2026.pdf" e "Boleto_11_2026.pdf" batem.
+   * Nome comparável: minúsculo, sem extensão, "_" como espaço, sem " (1)" de cópia.
+   * Mantém o "-2" de nomes reais ("documento-2.pdf"); só tira contador entre parênteses.
    */
   fun normalizeName(name: String): String =
     name
       .trim()
       .lowercase(Locale.ROOT)
+      .replace(PAGE_SUFFIX, "")
       .replace(Regex("""\.[a-z0-9]{1,5}$"""), "")
-      .replace(Regex("""\s*(?:\(\d+\)|-\d)$"""), "")
+      .replace(COPY_COUNTER, "")
       .replace('_', ' ')
       .replace(Regex("""\s+"""), " ")
       .trim()
@@ -87,6 +110,42 @@ internal object NoticeDocumentMatch {
     val a = normalizeName(left)
     val b = normalizeName(right)
     return a.isNotEmpty() && a == b
+  }
+
+  /** Extensão minúscula ("pdf") ou vazio. */
+  fun extensionOf(name: String): String {
+    val dot = name.lastIndexOf('.')
+    if (dot < 0 || dot == name.lastIndex) return ""
+    return name.substring(dot + 1).lowercase(Locale.ROOT)
+  }
+
+  /**
+   * Mesmo documento com nome ligeiramente diferente (ex.: "documento-2.pdf" vs
+   * "documento-2 (1).pdf"): mesmo stem normalizado ou um contém o outro.
+   */
+  fun stemsLooselyMatch(left: String, right: String): Boolean {
+    if (namesMatch(left, right)) return true
+    val a = normalizeName(left)
+    val b = normalizeName(right)
+    if (a.isEmpty() || b.isEmpty()) return false
+    return a.contains(b) || b.contains(a)
+  }
+
+  fun acceptsHit(
+    noticeFileName: String,
+    hitName: String,
+    hitMoment: Long,
+    noticeReceivedAt: Long,
+    sameAccount: Boolean,
+  ): Boolean {
+    if (!sameAccount) return false
+    val noticeExt = extensionOf(noticeFileName)
+    val hitExt = extensionOf(hitName)
+    if (noticeExt.isNotEmpty() && hitExt.isNotEmpty() && noticeExt != hitExt) return false
+    if (namesMatch(noticeFileName, hitName)) return true
+    if (!stemsLooselyMatch(noticeFileName, hitName)) return false
+    val delta = hitMoment - noticeReceivedAt
+    return delta >= -BEFORE_MS && delta <= LATER_AFTER_MS
   }
 
   fun reason(canSearch: Boolean, folderReadable: Boolean, now: Long, receivedAt: Long): String {

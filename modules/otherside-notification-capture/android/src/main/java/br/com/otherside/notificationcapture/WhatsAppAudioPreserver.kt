@@ -549,6 +549,9 @@ internal object WhatsAppAudioPreserver {
     }
     worker.execute {
       preserve(context, file)
+      if (isDocument(file.name)) {
+        stampPendingDocumentForFile(context, file)
+      }
     }
   }
 
@@ -1202,7 +1205,20 @@ internal object WhatsAppAudioPreserver {
     val pending = notices.toMutableList()
     val hits = documentFilesMatching(context, notices)
     for (notice in notices) {
-      val match = hits.firstOrNull { NoticeDocumentMatch.namesMatch(it.name, notice.fileName) }
+      val match = hits
+        .filter {
+          NoticeDocumentMatch.acceptsHit(
+            noticeFileName = notice.fileName,
+            hitName = it.name,
+            hitMoment = it.moment,
+            noticeReceivedAt = notice.receivedAt,
+            sameAccount = accountMatchesPath(notice.packageName, it),
+          )
+        }
+        .minByOrNull { hit ->
+          val exact = if (NoticeDocumentMatch.namesMatch(hit.name, notice.fileName)) 0 else 1
+          exact * 1_000_000_000L + kotlin.math.abs(hit.moment - notice.receivedAt)
+        }
         ?: continue
       val saved = preserveDocumentHit(context, match, notice) ?: continue
       stampDocumentNoticeSaved(context, notice, saved)
@@ -1242,8 +1258,7 @@ internal object WhatsAppAudioPreserver {
     context: Context,
     notices: List<NoticeDocumentMatch.Notice>,
   ): List<DocumentHit> {
-    val wanted = notices.map { NoticeDocumentMatch.normalizeName(it.fileName) }.toHashSet()
-    if (wanted.isEmpty()) return emptyList()
+    if (notices.isEmpty()) return emptyList()
     val hits = ArrayList<DocumentHit>()
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory()
@@ -1255,27 +1270,56 @@ internal object WhatsAppAudioPreserver {
         runCatching {
           root.walkTopDown()
             .filter { it.isFile && isDocument(it.name) && it.length() > 0L }
-            .filter { wanted.contains(NoticeDocumentMatch.normalizeName(it.name)) }
             .forEach { file ->
+              val moment = recoveryStamp(file)
+              val useful = notices.any { notice ->
+                NoticeDocumentMatch.acceptsHit(
+                  noticeFileName = notice.fileName,
+                  hitName = file.name,
+                  hitMoment = moment,
+                  noticeReceivedAt = notice.receivedAt,
+                  sameAccount = accountMatchesPath(notice.packageName, file.absolutePath),
+                )
+              }
+              if (!useful) return@forEach
               hits.add(
                 DocumentHit(
                   file = file,
                   contentUri = null,
                   name = file.name,
                   size = file.length(),
-                  moment = recoveryStamp(file),
+                  moment = moment,
                 ),
               )
             }
         }
       }
     }
-    hits.addAll(documentHitsFromMediaStore(context, wanted))
+    hits.addAll(documentHitsFromMediaStore(context, notices))
     return hits
   }
 
-  private fun documentHitsFromMediaStore(context: Context, wanted: Set<String>): List<DocumentHit> {
-    if (wanted.isEmpty()) return emptyList()
+  private fun accountMatchesPath(packageName: String, hit: DocumentHit): Boolean {
+    val path = hit.file?.absolutePath ?: ""
+    return accountMatchesPath(packageName, path)
+  }
+
+  private fun accountMatchesPath(packageName: String, path: String): Boolean {
+    if (path.isEmpty()) return true
+    val account = NoticeDocumentMatch.accountOf(packageName)
+    val fileAccount = packageOf(path)
+    // Download/ sem pasta WhatsApp: packageOf pode cair no pessoal; não bloqueia.
+    if (fileAccount.isEmpty() || path.replace('\\', '/').lowercase(Locale.ROOT).contains("/download")) {
+      return true
+    }
+    return NoticeDocumentMatch.accountOf(fileAccount) == account
+  }
+
+  private fun documentHitsFromMediaStore(
+    context: Context,
+    notices: List<NoticeDocumentMatch.Notice>,
+  ): List<DocumentHit> {
+    if (notices.isEmpty()) return emptyList()
     if (!canReadDocuments(context) && !isSupported()) return emptyList()
     val collections = ArrayList<Uri>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1284,14 +1328,70 @@ internal object WhatsAppAudioPreserver {
     } else {
       collections.add(MediaStore.Files.getContentUri("external"))
     }
-    // Sem filtro a varredura de Files trava o aparelho (tabela enorme). Janela + LIMIT.
+    val out = ArrayList<DocumentHit>()
+    // Busca pelo nome citado (e variantes "nome (1).ext"): não depende do teto de 400 linhas.
+    for (notice in notices) {
+      val exact = notice.fileName.trim()
+      if (exact.isEmpty()) continue
+      val stem = exact.substringBeforeLast('.', exact)
+      val ext = NoticeDocumentMatch.extensionOf(exact)
+      val names = linkedSetOf(exact)
+      if (ext.isNotEmpty()) {
+        names.add("$stem (1).$ext")
+        names.add("$stem (2).$ext")
+      }
+      for (name in names) {
+        out.addAll(queryDocumentMediaStoreByName(context, collections, name))
+      }
+    }
+    // Complemento: janela recente limitada (não esconde o PDF que acabou de abrir se o nome bater acima).
+    out.addAll(queryRecentDocumentMediaStore(context, collections, notices))
+    return out
+  }
+
+  private fun queryDocumentMediaStoreByName(
+    context: Context,
+    collections: List<Uri>,
+    displayName: String,
+  ): List<DocumentHit> {
+    val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+    val args = arrayOf(displayName)
+    return scanDocumentMediaStoreRows(context, collections, selection, args, maxRows = 20)
+  }
+
+  private fun queryRecentDocumentMediaStore(
+    context: Context,
+    collections: List<Uri>,
+    notices: List<NoticeDocumentMatch.Notice>,
+  ): List<DocumentHit> {
     val cutoffSec = (System.currentTimeMillis() - NoticeDocumentMatch.LATER_AFTER_MS) / 1000L
     val selection =
       "(${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
     val args = arrayOf(cutoffSec.toString(), cutoffSec.toString())
     val sort = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+    val rows = scanDocumentMediaStoreRows(context, collections, selection, args, maxRows = 400, sort = sort)
+    return rows.filter { hit ->
+      notices.any { notice ->
+        NoticeDocumentMatch.acceptsHit(
+          noticeFileName = notice.fileName,
+          hitName = hit.name,
+          hitMoment = hit.moment,
+          noticeReceivedAt = notice.receivedAt,
+          sameAccount = accountMatchesPath(notice.packageName, hit),
+        )
+      }
+    }
+  }
+
+  private fun scanDocumentMediaStoreRows(
+    context: Context,
+    collections: List<Uri>,
+    selection: String,
+    args: Array<String>,
+    maxRows: Int,
+    sort: String? = null,
+  ): List<DocumentHit> {
     val out = ArrayList<DocumentHit>()
-    val maxRows = 400
     for (collection in collections.distinct()) {
       val projection = mutableListOf(
         MediaStore.MediaColumns._ID,
@@ -1320,7 +1420,7 @@ internal object WhatsAppAudioPreserver {
         while (rows.moveToNext() && scanned < maxRows) {
           scanned += 1
           val name = rows.getString(nameCol)?.trim().orEmpty()
-          if (!isDocument(name) || !wanted.contains(NoticeDocumentMatch.normalizeName(name))) continue
+          if (!isDocument(name)) continue
           val size = if (sizeCol >= 0) rows.getLong(sizeCol) else 0L
           if (size <= 0L) continue
           val data = if (dataCol >= 0) rows.getString(dataCol).orEmpty() else ""
@@ -1343,6 +1443,31 @@ internal object WhatsAppAudioPreserver {
       }
     }
     return out
+  }
+
+  /** FileObserver copiou o PDF: carimba o cartão pendente sem o dono reabrir o app. */
+  private fun stampPendingDocumentForFile(context: Context, file: File) {
+    if (!file.isFile || file.length() <= 0L) return
+    val moment = recoveryStamp(file)
+    val pending = synchronized(lock) { pendingNoticeDocuments.toList() }
+    val notice = pending.firstOrNull { candidate ->
+      NoticeDocumentMatch.acceptsHit(
+        noticeFileName = candidate.fileName,
+        hitName = file.name,
+        hitMoment = moment,
+        noticeReceivedAt = candidate.receivedAt,
+        sameAccount = accountMatchesPath(candidate.packageName, file.absolutePath),
+      )
+    } ?: return
+    val hit = DocumentHit(
+      file = file,
+      contentUri = null,
+      name = file.name,
+      size = file.length(),
+      moment = moment,
+    )
+    val saved = preserveDocumentHit(context, hit, notice) ?: return
+    stampDocumentNoticeSaved(context, notice, saved)
   }
 
   private fun preserveDocumentHit(

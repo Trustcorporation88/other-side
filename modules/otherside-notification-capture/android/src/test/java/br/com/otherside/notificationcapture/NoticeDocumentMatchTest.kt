@@ -2,6 +2,7 @@ package br.com.otherside.notificationcapture
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,12 +24,46 @@ class NoticeDocumentMatchTest {
   }
 
   @Test
+  fun `FR 0223 aviso com sufixo de pagina vira nome de arquivo`() {
+    val notice = "📄 documento-2.pdf (1 página)"
+    assertEquals("documento-2.pdf", NoticeDocumentMatch.fileNameFromMessage(notice))
+    assertEquals(
+      "documento-2.pdf",
+      NoticeDocumentMatch.fileNameFromMessage("📄 documento-2.pdf (3 páginas)"),
+    )
+    assertEquals(
+      "documento-2.pdf",
+      NoticeDocumentMatch.fileNameFromMessage("📄 documento-2.pdf (1 page)"),
+    )
+    assertEquals(
+      "documento-2.pdf",
+      NoticeDocumentMatch.fileNameFromMessage("📄 documento-2.pdf (2 pages)"),
+    )
+  }
+
+  @Test
   fun `underscore e espaco normalizam iguais`() {
     assertTrue(
       NoticeDocumentMatch.namesMatch("Boleto 11_2026.pdf", "Boleto_11_2026.pdf"),
     )
     assertEquals("boleto 11 2026", NoticeDocumentMatch.normalizeName("Boleto 11_2026.pdf"))
     assertEquals("boleto 11 2026", NoticeDocumentMatch.normalizeName("Boleto_11_2026.PDF"))
+  }
+
+  @Test
+  fun `documento-2 nao perde o hifen e bate com copia entre parenteses`() {
+    assertEquals("documento-2", NoticeDocumentMatch.normalizeName("documento-2.pdf"))
+    assertEquals("documento-2", NoticeDocumentMatch.normalizeName("documento-2 (1).pdf"))
+    assertTrue(NoticeDocumentMatch.namesMatch("documento-2.pdf", "documento-2 (1).pdf"))
+    assertTrue(
+      NoticeDocumentMatch.acceptsHit(
+        noticeFileName = "documento-2.pdf",
+        hitName = "documento-2 (1).pdf",
+        hitMoment = 1_700_000_060_000L,
+        noticeReceivedAt = 1_700_000_000_000L,
+        sameAccount = true,
+      ),
+    )
   }
 
   @Test
@@ -76,5 +111,47 @@ class NoticeDocumentMatchTest {
         at + 60_000L,
       ),
     )
+  }
+
+  @Test
+  fun `dedup ignora sufixo de pagina no mesmo PDF`() {
+    val withPages = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "FR 0223",
+      "FR 0223",
+      "📄 documento-2.pdf (1 página)",
+      1_700_000_000_000L,
+    )
+    val plain = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "FR 0223",
+      "FR 0223",
+      "📄 documento-2.pdf",
+      1_700_000_100_000L,
+    )
+    assertEquals(withPages, plain)
+    assertEquals(
+      "📄 documento-2.pdf",
+      NoticeDocumentMatch.messageForDedup("📄 documento-2.pdf (1 página)"),
+    )
+  }
+
+  @Test
+  fun `dois PDFs diferentes no mesmo chat nao colapsam`() {
+    val first = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "FR 0223",
+      "FR 0223",
+      "📄 documento-2.pdf (1 página)",
+      1L,
+    )
+    val second = NotificationFingerprint.dedupKey(
+      "com.whatsapp.w4b",
+      "FR 0223",
+      "FR 0223",
+      "📄 boleto.pdf (1 página)",
+      1L,
+    )
+    assertNotEquals(first, second)
   }
 }

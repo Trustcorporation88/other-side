@@ -139,6 +139,7 @@ class MediaCaptureRegressionTest {
 
     val audio1 = NotificationFingerprint.dedupKey("com.whatsapp", "Caio", "Caio", "🎤 Mensagem de voz (0:12)", 30_000L)
     val audio2 = NotificationFingerprint.dedupKey("com.whatsapp", "Caio", "Caio", "🎤 Mensagem de voz (0:12)", 40_000L)
+    // Áudio genérico ainda usa o horário; documento com nome não (coberto em NoticeDocumentMatchTest).
     assertNotEquals(audio1, audio2)
   }
 

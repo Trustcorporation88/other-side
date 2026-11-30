@@ -54,8 +54,12 @@ internal object NotificationFingerprint {
     message: String,
     receivedAt: Long,
   ): String {
-    val base = content(packageName, conversation, sender, message)
-    if (!DeletedMessage.isPlaceholder(message) && !isMediaPlaceholder(message)) return base
+    // "📄 doc.pdf" e "📄 doc.pdf (1 página)" são o mesmo aviso — sem isso saem dois cartões.
+    val normalized = NoticeDocumentMatch.messageForDedup(message)
+    val base = content(packageName, conversation, sender, normalized)
+    if (!DeletedMessage.isPlaceholder(normalized) && !isMediaPlaceholder(normalized)) return base
+    // Documento com nome de arquivo: a identidade é o PDF, não o milissegundo do post.
+    if (NoticeDocumentMatch.fileNameFromMessage(normalized) != null) return base
     return "$base\u0000$receivedAt"
   }
 
