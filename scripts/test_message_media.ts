@@ -79,10 +79,40 @@ test('lê o nome do documento no aviso', () => {
     documentNameFromMessage('Luiz Gianelli: 📄 Boleto 11_2026.pdf'),
     'Boleto 11_2026.pdf',
   );
+  assert.equal(documentNameFromMessage('📄 documento-2.pdf (1 página)'), 'documento-2.pdf');
+  assert.equal(documentNameFromMessage('📄 documento-2.pdf (2 pages)'), 'documento-2.pdf');
 });
 
-test('nome do documento ignora underscore vs espaço', () => {
+test('nome do documento ignora underscore vs espaço e mantém o -2', () => {
   assert.equal(normalizeDocumentName('Boleto 11_2026.pdf'), normalizeDocumentName('Boleto_11_2026.pdf'));
+  assert.equal(normalizeDocumentName('documento-2.pdf'), 'documento-2');
+  assert.equal(normalizeDocumentName('documento-2 (1).pdf'), 'documento-2');
+  assert.equal(normalizeDocumentName('documento-2.pdf'), normalizeDocumentName('documento-2 (1).pdf'));
+});
+
+test('FR 0223 Business: aviso com (1 página) liga ao PDF no disco', () => {
+  const card = message('fr-doc', '📄 documento-2.pdf (1 página)', 0, {
+    packageName: 'com.whatsapp.w4b',
+    conversation: 'FR 0223',
+    sender: 'FR 0223',
+    attachmentKind: 'document',
+  });
+  const file = media('pdf', 'documento-2.pdf', 'document', 1, {
+    sourcePackage: 'com.whatsapp.w4b',
+    origin: 'received',
+    sizeBytes: 40_000,
+    preservedAt: BASE + 2 * MIN,
+  });
+  const renamed = media('pdf-copy', 'documento-2 (1).pdf', 'document', 1.5, {
+    sourcePackage: 'com.whatsapp.w4b',
+    origin: 'received',
+    sizeBytes: 40_000,
+    preservedAt: BASE + 3 * MIN,
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('fr-doc'), 'pdf');
+  const linksRenamed = linkMessagesToMedia([card], [renamed]);
+  assert.equal(linksRenamed.mediaByMessage.get('fr-doc'), 'pdf-copy');
 });
 
 test('grupo CFL liga boleto pelo nome mesmo com mtime antigo', () => {

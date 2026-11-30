@@ -58,7 +58,7 @@ const MEDIA_ACTIONS: Record<Exclude<LinkableKind, 'video'>, { glyph: string; lab
 
 function documentStatusLabel(status: string): string {
   if (status === 'document_not_downloaded') {
-    return 'Documento ainda não baixado no WhatsApp. Abra o arquivo no chat e volte aqui.';
+    return 'Documento ainda não baixado no WhatsApp. Abra o arquivo no chat — o cartão atualiza sozinho.';
   }
   if (status === 'document_not_found') {
     return 'Não encontrei este documento no aparelho (pasta WhatsApp Documents ou Downloads).';

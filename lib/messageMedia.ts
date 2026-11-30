@@ -148,6 +148,8 @@ export function messageMediaKind(message: string, attachmentKind?: string): Link
   return null;
 }
 
+const DOCUMENT_PAGE_SUFFIX = /\s*[(（•·]\s*\d+\s*(?:p[áa]ginas?|pages?)\s*[)）]?\s*$/i;
+
 /** Nome do documento mostrado no aviso ("📄 Contrato.pdf"), se houver. */
 export function documentNameFromMessage(message: string): string | null {
   const body = bodyOf(message);
@@ -155,19 +157,23 @@ export function documentNameFromMessage(message: string): string | null {
   if (!match || match.index == null) return null;
   const name = body
     .slice(match.index + match[0].length)
-    .replace(/\s*[(•·]\s*\d+\s*(?:p[áa]ginas?|pages?)\)?\s*$/i, '')
+    .replace(DOCUMENT_PAGE_SUFFIX, '')
     .trim();
   if (!name || DOCUMENT_WORDS.test(name)) return null;
   return name;
 }
 
-/** Nome comparável: sem extensão, sem o "(1)"/"-1" de cópia, "_" como espaço, minúsculo. */
+/**
+ * Nome comparável: sem extensão, sem " (1)" de cópia, "_" como espaço, minúsculo.
+ * Mantém o "-2" de nomes reais ("documento-2.pdf").
+ */
 export function normalizeDocumentName(name: string): string {
   return name
     .trim()
     .toLowerCase()
+    .replace(DOCUMENT_PAGE_SUFFIX, '')
     .replace(/\.[a-z0-9]{1,5}$/, '')
-    .replace(/\s*(?:\(\d+\)|-\d)$/, '')
+    .replace(/\s*\(\d+\)$/, '')
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
