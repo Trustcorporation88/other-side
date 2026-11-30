@@ -71,7 +71,9 @@ function videoStatusLabel(status: string): string {
   if (status === 'video_no_permission') {
     return 'Sem permissão para ler os vídeos do WhatsApp. Em Fotos e vídeos, escolha Permitir tudo.';
   }
-  if (status === 'video_not_downloaded') return 'O vídeo ainda não foi baixado no aparelho.';
+  if (status === 'video_not_downloaded') {
+    return 'Ainda não encontrei o arquivo de vídeo no aparelho. Abra o vídeo no WhatsApp se o download automático estiver desligado.';
+  }
   if (status === 'video_not_found') return 'Não encontrei o vídeo baixado no aparelho.';
   return 'O WhatsApp não incluiu o arquivo de vídeo no aviso.';
 }
