@@ -156,6 +156,22 @@ export function stripInvisibleNameChars(value: string): string {
   return value.replace(INVISIBLE_BIDI, '');
 }
 
+/**
+ * Texto do cartão sem sufixo "(1 página)" / bidi — o WhatsApp injeta no aviso
+ * (Diagnóstico 1902: título mostrava "documento-2.pdf (1 página)").
+ */
+export function displayNotificationMessage(message: string): string {
+  const cleaned = stripInvisibleNameChars(message);
+  if (!DOCUMENT_EMOJI.test(cleaned) && !DOCUMENT_WORDS.test(cleaned.trim())) {
+    return cleaned;
+  }
+  return cleaned
+    .split('\n')
+    .map((line) => line.replace(DOCUMENT_PAGE_SUFFIX, '').trimEnd())
+    .join('\n')
+    .trim();
+}
+
 /** Nome do documento mostrado no aviso ("📄 Contrato.pdf"), se houver. */
 export function documentNameFromMessage(message: string): string | null {
   const body = bodyOf(stripInvisibleNameChars(message));

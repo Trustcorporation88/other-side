@@ -28,15 +28,24 @@ internal object NoticeImageMatch {
   fun accountOf(packageName: String): String =
     if (packageName == "com.whatsapp.w4b") "com.whatsapp.w4b" else "com.whatsapp"
 
+  data class Decision(val accepts: Boolean, val reason: String)
+
+  fun decideHit(
+    hitMoment: Long,
+    noticeReceivedAt: Long,
+    sameAccount: Boolean,
+  ): Decision {
+    if (!sameAccount) return Decision(false, "account_mismatch")
+    val delta = hitMoment - noticeReceivedAt
+    if (delta < -BEFORE_MS || delta > LATER_AFTER_MS) return Decision(false, "time_window")
+    return Decision(true, "ok")
+  }
+
   fun acceptsHit(
     hitMoment: Long,
     noticeReceivedAt: Long,
     sameAccount: Boolean,
-  ): Boolean {
-    if (!sameAccount) return false
-    val delta = hitMoment - noticeReceivedAt
-    return delta >= -BEFORE_MS && delta <= LATER_AFTER_MS
-  }
+  ): Boolean = decideHit(hitMoment, noticeReceivedAt, sameAccount).accepts
 
   fun needsLookup(audioStatus: String, imageNotice: Boolean, receivedAt: Long, now: Long): Boolean {
     if (!imageNotice || audioStatus == AudioAttachmentDiagnostics.SAVED) return false

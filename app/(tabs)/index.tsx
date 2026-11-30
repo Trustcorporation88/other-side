@@ -16,7 +16,11 @@ import { openNotificationSettings } from '@otherside/notification-capture';
 import { LinkifiedText } from '@/components/LinkifiedText';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
-import { messageMediaKind, type LinkableKind } from '@/lib/messageMedia';
+import {
+  displayNotificationMessage,
+  messageMediaKind,
+  type LinkableKind,
+} from '@/lib/messageMedia';
 import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
 import {
   normalizeWhatsAppPackage,
@@ -232,7 +236,10 @@ export default function MessagesScreen() {
                     </View>
                     <Text style={styles.messageTime}>{formatNotificationTime(notification.receivedAt)}</Text>
                   </View>
-                  <LinkifiedText text={notification.message} style={styles.messageBody} />
+                  <LinkifiedText
+                    text={displayNotificationMessage(notification.message)}
+                    style={styles.messageBody}
+                  />
                   {notification.deleted ? (
                     <Text style={styles.deletedLabel}>
                       {notification.textPreserved === false
