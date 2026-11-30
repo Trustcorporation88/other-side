@@ -16,7 +16,9 @@ export type CapturedNotification = {
     | 'saved'
     | 'video_no_permission'
     | 'video_not_downloaded'
-    | 'video_not_found';
+    | 'video_not_found'
+    | 'document_not_downloaded'
+    | 'document_not_found';
   /** A mensagem foi apagada no WhatsApp depois de chegar numa notificação. */
   deleted?: boolean;
   /** Falso quando o WhatsApp só entregou o aviso de mensagem apagada, sem o texto. */

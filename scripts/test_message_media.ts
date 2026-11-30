@@ -7,6 +7,7 @@ import {
   mediaKindOfMessage,
   mergeLinks,
   messageMediaKind,
+  normalizeDocumentName,
   videosForMessage,
   senderLabel,
   type LinkMedia,
@@ -73,6 +74,32 @@ test('lê o nome do documento no aviso', () => {
   assert.equal(documentNameFromMessage('📄 Contrato Final.pdf'), 'Contrato Final.pdf');
   assert.equal(documentNameFromMessage('📄 Relatório.pdf (3 páginas)'), 'Relatório.pdf');
   assert.equal(documentNameFromMessage('📄 Documento'), null);
+  assert.equal(
+    documentNameFromMessage('Luiz Gianelli: 📄 Boleto 11_2026.pdf'),
+    'Boleto 11_2026.pdf',
+  );
+});
+
+test('nome do documento ignora underscore vs espaço', () => {
+  assert.equal(normalizeDocumentName('Boleto 11_2026.pdf'), normalizeDocumentName('Boleto_11_2026.pdf'));
+});
+
+test('grupo CFL liga boleto pelo nome mesmo com mtime antigo', () => {
+  const links = linkMessagesToMedia(
+    [
+      message('cfl', 'Luiz Gianelli: 📄 Boleto 11_2026.pdf', 0, {
+        sender: 'Luiz Gianelli',
+        conversation: 'CFL',
+        attachmentKind: 'document',
+      }),
+    ],
+    [
+      media('boleto', 'Boleto 11_2026.pdf', 'document', -20 * 24 * 60, {
+        preservedAt: BASE + 5 * MIN,
+      }),
+    ],
+  );
+  assert.equal(links.mediaByMessage.get('cfl'), 'boleto');
 });
 
 test('liga cada mensagem ao arquivo mais próximo do mesmo tipo', () => {

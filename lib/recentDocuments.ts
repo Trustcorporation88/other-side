@@ -128,7 +128,8 @@ async function candidatesFrom(input: MaterializeInput): Promise<DocumentCandidat
   try {
     for (const media of await getAllWhatsAppMedia()) {
       if (media.kind !== 'document' || !isDocumentName(media.fileName) || media.sizeBytes <= 0) continue;
-      const moment = media.originalModifiedAt || dateFromDocumentName(media.fileName);
+      const moment =
+        media.originalModifiedAt || dateFromDocumentName(media.fileName);
       candidates.push({
         key: documentKey(media.fileName, media.sizeBytes),
         fileName: media.fileName,
@@ -145,11 +146,15 @@ async function candidatesFrom(input: MaterializeInput): Promise<DocumentCandidat
   try {
     for (const local of getPreservedAudios()) {
       if (local.kind !== 'document' || !isDocumentName(local.fileName) || local.sizeBytes <= 0) continue;
+      // mtime do boleto é antigo; preservedAt (chegada no app) manda na ordem dos 10.
+      const moment =
+        Math.max(local.originalModifiedAt || 0, local.preservedAt || 0) ||
+        dateFromDocumentName(local.fileName);
       candidates.push({
         key: documentKey(local.fileName, local.sizeBytes),
         fileName: local.fileName,
         sizeBytes: local.sizeBytes,
-        moment: local.originalModifiedAt || local.preservedAt || dateFromDocumentName(local.fileName),
+        moment,
         sourceUri: local.uri || local.localPath,
         driveId: input.record[local.id] || input.record[ledgerKey(local.fileName, local.sizeBytes)],
       });

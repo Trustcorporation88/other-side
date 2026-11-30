@@ -62,6 +62,7 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
 
       var needMediaScan = false
       val missedVideos = ArrayList<NoticeVideoMatch.Notice>()
+      val missedDocuments = ArrayList<NoticeDocumentMatch.Notice>()
       val incoming = ArrayList<IncomingCapture>(notices.size)
       val hasOtherTextLines = notices.any { it.message.isNotBlank() }
       val fallbackText = bigText.trim().ifBlank { text.trim() }
@@ -111,6 +112,11 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         } else {
           null
         }
+        val savedDocument = if (declaredDocument && kept.dataUri.isNotBlank()) {
+          WhatsAppAudioPreserver.saveNotificationDocument(this, sbn.packageName, id, kept)
+        } else {
+          null
+        }
         if (videoSave is VideoSave.Saved) {
           WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, videoSave.media.id, id)
         }
@@ -120,8 +126,20 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         if (savedImage != null) {
           WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, savedImage.id, id)
         }
-        if ((declaredAudio && !copiedAudio) || (declaredImage && savedImage == null) || declaredDocument) {
+        if (savedDocument != null) {
+          WhatsAppAudioPreserver.updateNotificationMediaMessageId(this, savedDocument.id, id)
+        }
+        if ((declaredAudio && !copiedAudio) || (declaredImage && savedImage == null) ||
+          (declaredDocument && savedDocument == null)
+        ) {
           needMediaScan = true
+        }
+        if (declaredDocument && savedDocument == null) {
+          NoticeDocumentMatch.fileNameFromMessage(kept.message)?.let { fileName ->
+            missedDocuments.add(
+              NoticeDocumentMatch.Notice(sbn.packageName, kept.receivedAt, id, fileName),
+            )
+          }
         }
         val built = CapturedNotification(
           id = id,
@@ -132,12 +150,14 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
           packageName = sbn.packageName,
           isDemo = false,
           audioStatus = when {
-            copiedAudio || savedVideo || savedImage != null -> AudioAttachmentDiagnostics.SAVED
+            copiedAudio || savedVideo || savedImage != null || savedDocument != null ->
+              AudioAttachmentDiagnostics.SAVED
             videoSave is VideoSave.Unreadable && declaredVideo -> AudioAttachmentDiagnostics.NOT_ACCESSIBLE
             declaredVideo && videoSave != null -> AudioAttachmentDiagnostics.NOT_PROVIDED
             notice.singleFallback || keptMentionsAudio ->
               AudioAttachmentDiagnostics.inspect(this, extras, kept.message)
             declaredVideo -> AudioAttachmentDiagnostics.NOT_PROVIDED
+            declaredDocument -> AudioAttachmentDiagnostics.NOT_PROVIDED
             else -> AudioAttachmentDiagnostics.NOT_APPLICABLE
           },
           attachmentKind = when {
@@ -169,6 +189,9 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
       if (needMediaScan) WhatsAppAudioPreserver.watchForIncomingMedia(applicationContext)
       if (missedVideos.isNotEmpty()) {
         WhatsAppAudioPreserver.watchForNoticeVideos(applicationContext, missedVideos)
+      }
+      if (missedDocuments.isNotEmpty()) {
+        WhatsAppAudioPreserver.watchForNoticeDocuments(applicationContext, missedDocuments)
       }
       val module = OtherSideNotificationCaptureModule.getInstance() ?: return
       saved.forEach(module::emitNotification)
