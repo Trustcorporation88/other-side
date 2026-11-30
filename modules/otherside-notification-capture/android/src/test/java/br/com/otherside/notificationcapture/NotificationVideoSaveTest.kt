@@ -150,7 +150,8 @@ class NotificationVideoSaveTest {
   }
 
   @Test
-  fun `dois uris do mesmo aviso gravam so o que e video`() {
+  fun `com VIDEO_CAPTURE_ENABLED desligado saveNotificationVideos nao copia`() {
+    assertEquals(false, WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED)
     val context = RuntimeEnvironment.getApplication()
     PreservedAudioStore.resetForTests(context)
     Robolectric.buildContentProvider(FdVideoProvider::class.java).create("com.whatsapp.provider.media")
@@ -166,11 +167,8 @@ class NotificationVideoSaveTest {
       extraVideoUris = listOf("content://com.whatsapp.provider.media/item/52" to ""),
     )
     val saved = WhatsAppAudioPreserver.saveNotificationVideos(context, "com.whatsapp", "dois", notice)
-    assertTrue(saved is VideoSave.Saved)
-    val media = (saved as VideoSave.Saved).media
-    assertEquals(PreservedAudio.KIND_VIDEO, media.kind)
-    assertTrue(File(media.localPath).length() > 8L)
-    assertEquals(1, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
+    assertEquals(VideoSave.None, saved)
+    assertEquals(0, PreservedAudioStore.getAll(context).count { it.kind == PreservedAudio.KIND_VIDEO })
   }
 
   private fun video(
