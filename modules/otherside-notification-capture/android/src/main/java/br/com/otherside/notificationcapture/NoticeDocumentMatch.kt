@@ -57,6 +57,10 @@ internal object NoticeDocumentMatch {
   /** Remove LRM/RLM e demais bidi invisíveis antes de parsear / comparar nomes. */
   fun stripInvisible(value: String): String = value.replace(INVISIBLE, "")
 
+  /** Nome de arquivo limpo: sem bidi e sem sufixo " (1 página)" — mantém capitalização e extensão. */
+  fun cleanFileName(name: String): String =
+    stripInvisible(name).replace(PAGE_SUFFIX, "").trim()
+
   /** Corpo sem o "Fulano: " que o WhatsApp põe nas mensagens de grupo. */
   fun bodyOf(message: String): String {
     val latest = stripInvisible(message).lineSequence().lastOrNull()?.trim().orEmpty()

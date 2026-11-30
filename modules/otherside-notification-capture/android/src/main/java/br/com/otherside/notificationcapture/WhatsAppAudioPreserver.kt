@@ -276,8 +276,8 @@ internal object WhatsAppAudioPreserver {
   }
 
   /**
-   * Contas secundárias do WhatsApp (ex.: accounts/1001) guardam mídia fora do Media/
-   * padrão — o Diagnóstico 1.0.30 mostrou IMG sob accounts/1001 no MediaStore.
+   * Contas secundárias do WhatsApp (ex.: accounts/1001) guardam mídia fora da pasta
+   * Media padrão — o Diagnóstico 1.0.30 mostrou IMG sob accounts/1001 no MediaStore.
    */
   private fun accountMediaRelativeRoots(base: File): List<String> {
     val out = ArrayList<String>()
@@ -1617,7 +1617,7 @@ internal object WhatsAppAudioPreserver {
         .filter { it.isDirectory }
       for (root in roots) {
         runCatching {
-          // Bounded: Documents costuma ser pequeno, mas accounts/*/Media pode crescer.
+          // Bounded: Documents costuma ser pequeno, mas accounts/{id}/Media pode crescer.
           val newest = RecentMediaFiles.newest(
             root = root,
             limit = 400,
@@ -1684,13 +1684,8 @@ internal object WhatsAppAudioPreserver {
     val out = ArrayList<DocumentHit>()
     // Busca pelo nome citado (e variantes "nome (1).ext"): não depende do teto de 400 linhas.
     for (notice in notices) {
-      // stripInvisible + page suffix já vêm de fileNameFromMessage; reforça aqui.
-      val exact = NoticeDocumentMatch.stripInvisible(notice.fileName).trim()
-        .replace(
-          Regex("""\s*[(（•·]\s*\d+\s*(?:p[áa]ginas?|pages?)\s*[)）]?\s*$""", RegexOption.IGNORE_CASE),
-          "",
-        )
-        .trim()
+      // stripInvisible + page suffix: reforça se o Notice veio com nome poluído.
+      val exact = NoticeDocumentMatch.cleanFileName(notice.fileName)
       if (exact.isEmpty()) continue
       val stem = exact.substringBeforeLast('.', exact)
       val ext = NoticeDocumentMatch.extensionOf(exact)
@@ -2454,7 +2449,7 @@ internal object WhatsAppAudioPreserver {
     return digest.joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
   }
 
-  /** Pastas que o Diagnóstico lista (Documents / Images / Audio / Voice Notes + Private/Sent + accounts/*). */
+  /** Pastas que o Diagnóstico lista (Documents / Images / Audio / Voice Notes + Private/Sent + accounts). */
   fun diagnosticRelativeRoots(): List<String> {
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory()

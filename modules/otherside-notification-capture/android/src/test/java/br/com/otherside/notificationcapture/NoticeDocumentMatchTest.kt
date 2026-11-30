@@ -47,6 +47,10 @@ class NoticeDocumentMatchTest {
     val fromDevice = "📄 documento-2.pdf (\u200E1 página)"
     assertEquals("documento-2.pdf", NoticeDocumentMatch.fileNameFromMessage(fromDevice))
     assertEquals(
+      "documento-2.pdf",
+      NoticeDocumentMatch.cleanFileName("documento-2.pdf (\u200E1 página)"),
+    )
+    assertEquals(
       "documento-2",
       NoticeDocumentMatch.normalizeName("documento-2.pdf (\u200E1 página)"),
     )

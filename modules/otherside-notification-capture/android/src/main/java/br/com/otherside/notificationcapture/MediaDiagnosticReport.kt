@@ -109,18 +109,20 @@ internal object MediaDiagnosticReport {
           line("videoAccess=${WhatsAppAudioPreserver.videoAccess(context)}")
           line("videoCaptureEnabled=${WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED}")
         }
+        // Local `line` não é referência chamável: passa lambda explícita.
+        val emit: (String) -> Unit = { text -> line(text) }
         line("")
-        section("Pastas candidatas") { appendRoots(line, now) }
+        section("Pastas candidatas") { appendRoots(emit, now) }
         line("")
-        section("MediaStore recente (WhatsApp / Business)") { appendMediaStore(line, context, now) }
+        section("MediaStore recente (WhatsApp / Business)") { appendMediaStore(emit, context, now) }
         line("")
-        section("Últimos avisos (~$NOTICE_LIMIT)") { appendNotices(line, context, now) }
+        section("Últimos avisos (~$NOTICE_LIMIT)") { appendNotices(emit, context, now) }
         line("")
         section("FileObserver / recuperação") {
           line(WhatsAppAudioPreserver.diagnosticState(context))
         }
         line("")
-        section("Índice preservado") { appendPreservedIndex(line, context) }
+        section("Índice preservado") { appendPreservedIndex(emit, context) }
 
         line("== FIM ==")
         line("sections=$sections")
