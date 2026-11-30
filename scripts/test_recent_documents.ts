@@ -69,3 +69,22 @@ test('documento só no Drive entra na lista', () => {
     ['Nota.pdf'],
   );
 });
+
+test('boleto com momento de chegada recente fica acima de docs antigos', () => {
+  const older = Array.from({ length: 10 }, (_, index) =>
+    doc({
+      fileName: `DOC-202611${String(index + 10).padStart(2, '0')}-WA0001.pdf`,
+      sizeBytes: 1000 + index,
+      moment: Date.UTC(2026, 10, 16 + index),
+    }),
+  );
+  const boleto = doc({
+    fileName: 'Boleto 11_2026.pdf',
+    sizeBytes: 55_000,
+    // chegada (preservedAt / creationTime), não o mtime do PDF gerado em novembro
+    moment: Date.UTC(2026, 10, 30, 15, 2),
+  });
+  const picked = pickRecentDocuments([...older, boleto]);
+  assert.equal(picked[0]?.fileName, 'Boleto 11_2026.pdf');
+  assert.equal(picked.length, 10);
+});

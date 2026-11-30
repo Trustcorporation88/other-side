@@ -191,6 +191,39 @@ class MediaCaptureRegressionTest {
   }
 
   @Test
+  fun `documento do aviso e copiado com messageId e nome do PDF`() {
+    val context = RuntimeEnvironment.getApplication()
+    PreservedAudioStore.resetForTests(context)
+    val pdfBytes = "%PDF-1.4 boleto".toByteArray()
+    val notice = ParsedNotice(
+      conversation = "CFL",
+      sender = "Luiz Gianelli",
+      message = "Luiz Gianelli: 📄 Boleto 11_2026.pdf",
+      receivedAt = 1_700_000_000_000L,
+      dataUri = "content://com.whatsapp.provider.media/item/doc1",
+      mimeType = "application/pdf",
+    )
+    // Sem ContentResolver real: grava via writeNotificationMedia (mesmo caminho do save).
+    val saved = WhatsAppAudioPreserver.writeNotificationMedia(
+      context,
+      IncomingAudio(
+        uri = notice.dataUri,
+        mimeType = notice.mimeType,
+        packageName = "com.whatsapp",
+        receivedAt = notice.receivedAt,
+        messageId = "msg-doc-cfl",
+        kind = PreservedAudio.KIND_DOCUMENT,
+      ),
+      displayName = "Boleto 11_2026.pdf",
+      input = ByteArrayInputStream(pdfBytes),
+    ).media
+    assertNotNull(saved)
+    assertEquals(PreservedAudio.KIND_DOCUMENT, saved?.kind)
+    assertEquals("Boleto 11_2026.pdf", saved?.fileName)
+    assertEquals("msg-doc-cfl", saved?.messageId)
+  }
+
+  @Test
   fun `writeNotificationMedia grava foto valida e recusa bytes invalidos`() {
     val context = RuntimeEnvironment.getApplication()
     PreservedAudioStore.resetForTests(context)

@@ -151,13 +151,14 @@ export function documentNameFromMessage(message: string): string | null {
   return name;
 }
 
-/** Nome comparável: sem extensão, sem o "(1)"/"-1" de cópia repetida, minúsculo. */
+/** Nome comparável: sem extensão, sem o "(1)"/"-1" de cópia, "_" como espaço, minúsculo. */
 export function normalizeDocumentName(name: string): string {
   return name
     .trim()
     .toLowerCase()
     .replace(/\.[a-z0-9]{1,5}$/, '')
     .replace(/\s*(?:\(\d+\)|-\d)$/, '')
+    .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

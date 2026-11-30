@@ -78,6 +78,19 @@ function videoStatusLabel(status: string): string {
   return 'O WhatsApp não incluiu o arquivo de vídeo no aviso.';
 }
 
+function documentStatusLabel(status: string): string {
+  if (status === 'document_not_downloaded') {
+    return 'Documento ainda não baixado no WhatsApp. Abra o arquivo no chat e volte aqui.';
+  }
+  if (status === 'document_not_found') {
+    return 'Não encontrei este documento no aparelho (pasta WhatsApp Documents ou Downloads).';
+  }
+  if (status === 'not_accessible') {
+    return 'O aviso tem um documento, mas não foi possível ler o arquivo.';
+  }
+  return 'Documento ainda não encontrado no aparelho. Confira a aba Docs e, em Ajustes, a permissão de todos os arquivos.';
+}
+
 export default function MessagesScreen() {
   const router = useRouter();
   const { mediaByMessage, senderByMedia, mediaById } = useMessageMedia();
@@ -304,19 +317,23 @@ export default function MessagesScreen() {
                     </View>
                   ) : mediaKind === 'video' && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>{videoStatusLabel(notification.audioStatus)}</Text>
+                  ) : mediaKind === 'document' && notification.audioStatus !== 'saved' ? (
+                    <Text style={styles.mediaMissing}>{documentStatusLabel(notification.audioStatus)}</Text>
                   ) : mediaKind && notification.audioStatus === 'saved' && !mediaId ? (
                     <Text style={styles.mediaMissing}>
-                      Mídia preservada — abra na aba {mediaKind === 'audio' ? 'Áudios' : 'Fotos'}.
+                      Mídia preservada — abra na aba{' '}
+                      {mediaKind === 'audio' ? 'Áudios' : mediaKind === 'document' ? 'Docs' : 'Fotos'}.
                     </Text>
                   ) : mediaKind && notification.audioStatus !== 'saved' ? (
                     <Text style={styles.mediaMissing}>
                       {notification.attachmentKind
-                        ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos e, em Ajustes, as permissões de arquivos e de fotos/vídeos.'
+                        ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos / Docs e, em Ajustes, as permissões de arquivos e de fotos/vídeos.'
                         : 'Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).'}
                     </Text>
                   ) : mediaKind && !mediaId ? (
                     <Text style={styles.mediaMissing}>
-                      Mídia preservada — abra na aba {mediaKind === 'audio' ? 'Áudios' : 'Fotos'}.
+                      Mídia preservada — abra na aba{' '}
+                      {mediaKind === 'audio' ? 'Áudios' : mediaKind === 'document' ? 'Docs' : 'Fotos'}.
                     </Text>
                   ) : null}
                   <Text style={styles.messageMeta}>

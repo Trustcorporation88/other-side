@@ -1,5 +1,6 @@
 package br.com.otherside.notificationcapture
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,6 +94,19 @@ class WhatsAppAudioPreserverTest {
     assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(now - 1_000L, 0L, now))
     assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(now - 20L * 24 * 60 * 60 * 1000, 80_000L, now))
     assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(0L, 80_000L, now))
+  }
+
+  @Test
+  fun `pdf com mtime antigo do boleto ainda entra se a criacao for recente`() {
+    val now = System.currentTimeMillis()
+    val pdf = File(System.getProperty("java.io.tmpdir"), "Boleto 11_2026-recovery.pdf")
+    pdf.writeBytes(ByteArray(64) { 7 })
+    // mtime do PDF original (fora da janela de 14 dias) — era o que excluía o boleto.
+    assertTrue(pdf.setLastModified(now - 20L * 24 * 60 * 60 * 1000))
+    assertFalse(WhatsAppAudioPreserver.includeInRecoveryScan(pdf.lastModified(), pdf.length(), now))
+    // creationTime recente (download/abertura) faz o arquivo entrar na recuperação.
+    assertTrue(WhatsAppAudioPreserver.includeInRecoveryScan(pdf, now))
+    pdf.delete()
   }
 
   @Test
