@@ -46,6 +46,8 @@ export type LinkMedia = {
   messageId?: string;
   /** Quando o OtherSide copiou o arquivo. Serve de fallback se `moment` estiver longe do aviso. */
   preservedAt?: number;
+  /** Caminho do arquivo original no WhatsApp (derivado de sourceKey), para regra accounts/1001. */
+  sourcePath?: string;
 };
 
 /** Quem mandou a mídia. `exact` é falso quando veio de uma sequência do mesmo remetente. */
@@ -208,8 +210,58 @@ export function documentExtensionOf(name: string): string {
   return match ? match[1].toLowerCase() : '';
 }
 
+const WHATSAPP_PACKAGE = 'com.whatsapp';
+const WHATSAPP_BUSINESS_PACKAGE = 'com.whatsapp.w4b';
+
+function normalizeWhatsAppPackage(packageName?: string | null): string {
+  return packageName === WHATSAPP_BUSINESS_PACKAGE ? WHATSAPP_BUSINESS_PACKAGE : WHATSAPP_PACKAGE;
+}
+
+/** Caminho absoluto no disco a partir da sourceKey do nativo (`path|size` ou `path|size|link|id`). */
+export function sourcePathFromSourceKey(sourceKey?: string | null): string {
+  if (!sourceKey) return '';
+  const pipe = sourceKey.indexOf('|');
+  return pipe < 0 ? sourceKey : sourceKey.slice(0, pipe);
+}
+
+/** Pasta `.../com.whatsapp/WhatsApp/accounts/{id}/...` (não o Media principal). */
+export function isPersonalMultiAccountPath(path: string): boolean {
+  const lower = path.replace(/\\/g, '/').toLowerCase();
+  return lower.includes('/com.whatsapp/whatsapp/accounts/');
+}
+
+/**
+ * Mesma regra que o nativo (`accountsCompatible`): aviso Business com arquivo em
+ * accounts/1001 do pacote pessoal continua compatível; aviso pessoal com mídia Business não.
+ */
+export function accountsCompatible(
+  noticePackage: string | undefined | null,
+  mediaPackage: string | undefined | null,
+  sourcePath = '',
+): boolean {
+  const notice = normalizeWhatsAppPackage(noticePackage);
+  const media = normalizeWhatsAppPackage(mediaPackage);
+  const normalized = sourcePath.replace(/\\/g, '/').toLowerCase();
+  if (normalized.includes('/download')) return true;
+  if (!sourcePath) {
+    if (!mediaPackage?.trim()) return false;
+    return media === notice;
+  }
+  if (media === notice) return true;
+  return (
+    notice === WHATSAPP_BUSINESS_PACKAGE &&
+    media === WHATSAPP_PACKAGE &&
+    isPersonalMultiAccountPath(sourcePath)
+  );
+}
+
 function accountOf(packageName?: string): string {
   return packageName === 'com.whatsapp.w4b' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+}
+
+function mediaMatchesNotice(message: LinkMessage, media: Pick<LinkMedia, 'sourcePackage' | 'sourcePath'>): boolean {
+  if (accountOf(media.sourcePackage) === accountOf(message.packageName)) return true;
+  return accountsCompatible(message.packageName, media.sourcePackage, media.sourcePath ?? '');
 }
 
 /** Data AAAAMMDD do nome do WhatsApp, em dias desde 1970 (UTC), ou null. */
@@ -259,7 +311,7 @@ function pairCost(message: LinkMessage, media: LinkMedia, kind: LinkableKind, do
   const outgoing = message.outgoing === true;
   if (sentFile !== outgoing) return null;
   if (sentFile && kind !== 'video') return null;
-  if (accountOf(media.sourcePackage) !== accountOf(message.packageName)) return null;
+  if (!mediaMatchesNotice(message, media)) return null;
 
   if (kind === 'document' && docName) {
     if (normalizeDocumentName(media.fileName) === normalizeDocumentName(docName)) {
@@ -312,7 +364,7 @@ export function linkMessagesToMedia(
     if (!targetId) continue;
     const message = messagesById.get(targetId);
     if (!message) continue;
-    if (accountOf(item.sourcePackage) !== accountOf(message.packageName)) continue;
+    if (!mediaMatchesNotice(message, item)) continue;
     const list = directByMessage.get(targetId);
     if (list) list.push(item);
     else directByMessage.set(targetId, [item]);
@@ -452,7 +504,15 @@ function attributeBursts(
     for (const anchor of anchors) {
       if (anchor.media.kind !== item.kind) continue;
       if (itemSent !== (anchor.message.outgoing === true)) continue;
-      if (accountOf(anchor.media.sourcePackage) !== accountOf(item.sourcePackage)) continue;
+      if (
+        !accountsCompatible(
+          anchor.message.packageName,
+          item.sourcePackage,
+          item.sourcePath ?? anchor.media.sourcePath ?? '',
+        )
+      ) {
+        continue;
+      }
       if (item.moment < anchor.message.receivedAt - MEDIA_BEFORE_MS) continue;
       const gap = Math.abs(item.moment - anchor.media.moment);
       if (gap <= BURST_MS && gap < bestGap) {
@@ -543,6 +603,7 @@ export function mergeLinks(
       origin: item.origin,
       ...(item.messageId ? { messageId: item.messageId } : {}),
       ...(item.preservedAt ? { preservedAt: item.preservedAt } : {}),
+      ...(item.sourcePath ? { sourcePath: item.sourcePath } : {}),
       sender: senderByMedia.get(item.id) ?? null,
     };
   }

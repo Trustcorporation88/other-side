@@ -28,6 +28,7 @@ internal data class PreservedAudio(
     "thumbUri" to if (thumbPath.isNotEmpty()) "file://$thumbPath" else "",
     "sizeBytes" to sizeBytes,
     "sourcePackage" to sourcePackage,
+    "sourceKey" to sourceKey,
     "origin" to origin,
     "originalModifiedAt" to originalModifiedAt,
     "preservedAt" to preservedAt,
