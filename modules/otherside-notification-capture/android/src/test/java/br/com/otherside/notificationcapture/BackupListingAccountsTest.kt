@@ -29,8 +29,11 @@ class BackupListingAccountsTest {
     return file
   }
 
-  private fun listed(): Map<String, Map<String, Any>> =
-    WhatsAppAudioPreserver.listAllMediaUnder(storage.root).associateBy { it["fileName"] as String }
+  /** Cutoff antes dos mtimes de teste (1_796_000_000_000): inclui arquivos em accounts na lista. */
+  private val beforeTestFiles = 1_795_000_000_000L
+
+  private fun listed(cutoffAt: Long? = beforeTestFiles): Map<String, Map<String, Any>> =
+    WhatsAppAudioPreserver.listAllMediaUnder(storage.root, cutoffAt).associateBy { it["fileName"] as String }
 
   @Test
   fun `1902 videos em accounts 1001 entram na lista do backup`() {
@@ -85,7 +88,7 @@ class BackupListingAccountsTest {
     put("$account/WhatsApp Images/Private/IMG-20261130-WA0099.jpg", 70_001L)
     put("$account/WhatsApp Video/VID-20261129-WA0068.mp4", 20_685_073L)
 
-    val all = WhatsAppAudioPreserver.listAllMediaUnder(storage.root)
+    val all = WhatsAppAudioPreserver.listAllMediaUnder(storage.root, beforeTestFiles)
 
     assertEquals(
       listOf(
@@ -106,7 +109,36 @@ class BackupListingAccountsTest {
 
     assertEquals(
       listOf("VID-20261130-WA0111.mp4", "VID-20261129-WA0073.mp4", "VID-20261101-WA0070.mp4"),
-      WhatsAppAudioPreserver.listAllMediaUnder(storage.root).map { it["fileName"] as String },
+      WhatsAppAudioPreserver.listAllMediaUnder(storage.root, beforeTestFiles).map { it["fileName"] as String },
+    )
+  }
+
+  @Test
+  fun `historico em accounts 1001 antes do cutoff fica fora do backup mas padrao continua`() {
+    // Cutoff = “agora” da 1.0.35: arquivos do Diagnóstico 1902 (nov/2026) não sobem.
+    val cutoffAt = 1_796_500_000_000L
+    put("$account/WhatsApp Video/VID-20261129-WA0073.mp4", 10_112_420L)
+    put("$account/WhatsApp Images/Sent/IMG-20261130-WA0100.jpg", 87_834L)
+    put("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video/VID-20261101-WA0070.mp4", 1_025_014L, 1_795_000_000_000L)
+
+    val names = WhatsAppAudioPreserver.listAllMediaUnder(storage.root, cutoffAt)
+      .map { it["fileName"] as String }
+
+    assertEquals(listOf("VID-20261101-WA0070.mp4"), names)
+  }
+
+  @Test
+  fun `accounts 1001 depois do cutoff entra foto video documento e audio`() {
+    val cutoffAt = 1_796_500_000_000L
+    val after = cutoffAt + 60_000L
+    put("$account/WhatsApp Video/VID-20261201-WA0001.mp4", 2_000_000L, after)
+    put("$account/WhatsApp Images/Sent/IMG-20261201-WA0002.jpg", 50_000L, after)
+    put("$account/WhatsApp Documents/Private/novo.pdf", 12_345L, after)
+    put("$account/WhatsApp Voice Notes/202649/PTT-20261201-WA0003.opus", 80_000L, after)
+
+    assertEquals(
+      setOf("VID-20261201-WA0001.mp4", "IMG-20261201-WA0002.jpg", "novo.pdf", "PTT-20261201-WA0003.opus"),
+      listed(cutoffAt).keys,
     )
   }
 
