@@ -2555,14 +2555,25 @@ internal object WhatsAppAudioPreserver {
     if (!isSupported()) return emptyList()
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return emptyList()
-    // Pastas de vídeo entram só na enumeração (backup Drive → OtherSide/Vídeos).
-    // Cópia local / seek continuam desligados com VIDEO_CAPTURE_ENABLED = false.
-    val roots = (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + VIDEO_RELATIVE_ROOTS)
+    return listAllMediaUnder(base)
+  }
+
+  /**
+   * Pastas que o backup do Drive e o "Verificar backup" enumeram.
+   * Pastas de vídeo entram só aqui (Drive → OtherSide/Vídeos); cópia local / seek continuam
+   * desligados com VIDEO_CAPTURE_ENABLED = false. As pastas accounts/<n>/Media entram porque
+   * há aparelhos em que toda a mídia está lá (Diagnóstico 1.0.32: accounts/1001) — sem elas
+   * o vídeo dessas contas nunca chegava ao Drive.
+   */
+  internal fun backupListingRoots(base: File): List<File> =
+    (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + VIDEO_RELATIVE_ROOTS + accountMediaRelativeRoots(base))
+      .distinct()
       .map { File(base, it) }
       .filter { it.isDirectory }
 
+  internal fun listAllMediaUnder(base: File): List<Map<String, Any>> {
     val candidates = ArrayList<File>()
-    for (root in roots) {
+    for (root in backupListingRoots(base)) {
       runCatching {
         root.walkTopDown()
           .filter { it.isFile && it.length() > 0L && isAnyMedia(it.name) }
