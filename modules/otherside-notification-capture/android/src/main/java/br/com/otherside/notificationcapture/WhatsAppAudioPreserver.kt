@@ -66,6 +66,9 @@ internal object WhatsAppAudioPreserver {
   /** Teto de segurança para a enumeração do backup completo. */
   private const val MAX_LIST = 20000
 
+  /** Gravado na primeira listagem de backup com pastas accounts; não é apagado ao atualizar o app. */
+  private const val ACCOUNTS_BACKUP_CUTOFF_FILE = "accounts-backup-cutoff.txt"
+
   private val AUDIO_EXTENSIONS = setOf("opus", "oga", "ogg", "m4a", "aac", "mp3", "amr", "wav")
   private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
   private val DOCUMENT_EXTENSIONS = setOf(
@@ -2548,6 +2551,38 @@ internal object WhatsAppAudioPreserver {
   }
 
   /**
+   * Horário em que esta instalação passou a incluir pastas accounts no backup do Drive.
+   * Gravado uma vez; arquivos em accounts mais antigos que isto não entram na lista
+   * (não sobem nem entram em "Verificar backup"). Cartões, abas e cópia local não usam isto.
+   */
+  fun ensureAccountsBackupCutoff(context: Context): Long {
+    val file = File(context.filesDir, ACCOUNTS_BACKUP_CUTOFF_FILE)
+    if (file.isFile) {
+      return file.readText().trim().toLongOrNull()?.takeIf { it > 0L } ?: file.lastModified()
+    }
+    val now = System.currentTimeMillis()
+    runCatching { file.writeText(now.toString()) }
+    return now
+  }
+
+  /** Mídia sob `.../accounts/<id>/Media/...` (pessoal ou Business). */
+  internal fun isAccountsMediaPath(path: String): Boolean {
+    val lower = path.replace('\\', '/').lowercase(Locale.ROOT)
+    return lower.contains("/whatsapp/accounts/") || lower.contains("/whatsapp business/accounts/")
+  }
+
+  /** Mesma noção de “quando está no disco” que a lista já envia no backup (`originalModifiedAt`). */
+  internal fun backupListingMoment(file: File): Long {
+    val kind = kindOf(file.name)
+    return if (kind == PreservedAudio.KIND_DOCUMENT) recoveryStamp(file) else file.lastModified()
+  }
+
+  internal fun includeInAccountsBackupListing(file: File, cutoffAt: Long): Boolean {
+    if (!isAccountsMediaPath(file.absolutePath)) return true
+    return backupListingMoment(file) >= cutoffAt
+  }
+
+  /**
    * Enumera TODA a mídia no disco (áudio, imagem, documento e vídeo) — SEM copiar.
    * Base do backup no Drive: vídeo sobe direto da pasta do WhatsApp, sem cópia no app.
    */
@@ -2555,14 +2590,26 @@ internal object WhatsAppAudioPreserver {
     if (!isSupported()) return emptyList()
     @Suppress("DEPRECATION")
     val base = Environment.getExternalStorageDirectory() ?: return emptyList()
-    // Pastas de vídeo entram só na enumeração (backup Drive → OtherSide/Vídeos).
-    // Cópia local / seek continuam desligados com VIDEO_CAPTURE_ENABLED = false.
-    val roots = (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + VIDEO_RELATIVE_ROOTS)
+    val cutoffAt = ensureAccountsBackupCutoff(context)
+    return listAllMediaUnder(base, cutoffAt)
+  }
+
+  /**
+   * Pastas que o backup do Drive e o "Verificar backup" enumeram.
+   * Pastas de vídeo entram só aqui (Drive → OtherSide/Vídeos); cópia local / seek continuam
+   * desligados com VIDEO_CAPTURE_ENABLED = false. As pastas accounts/<n>/Media entram porque
+   * há aparelhos em que toda a mídia está lá (Diagnóstico 1.0.32: accounts/1001) — sem elas
+   * o vídeo dessas contas nunca chegava ao Drive.
+   */
+  internal fun backupListingRoots(base: File): List<File> =
+    (CANDIDATE_RELATIVE_ROOTS + DOCUMENT_RELATIVE_ROOTS + VIDEO_RELATIVE_ROOTS + accountMediaRelativeRoots(base))
+      .distinct()
       .map { File(base, it) }
       .filter { it.isDirectory }
 
+  internal fun listAllMediaUnder(base: File, accountsCutoffAt: Long? = null): List<Map<String, Any>> {
     val candidates = ArrayList<File>()
-    for (root in roots) {
+    for (root in backupListingRoots(base)) {
       runCatching {
         root.walkTopDown()
           .filter { it.isFile && it.length() > 0L && isAnyMedia(it.name) }
@@ -2575,11 +2622,12 @@ internal object WhatsAppAudioPreserver {
     val out = ArrayList<Map<String, Any>>()
     val seen = HashSet<String>()
     for (file in candidates) {
+      if (accountsCutoffAt != null && !includeInAccountsBackupListing(file, accountsCutoffAt)) continue
       if (out.size >= MAX_LIST) break
       val id = hash(sourceKey(file))
       if (!seen.add(id)) continue
       val kind = kindOf(file.name)
-      val moment = if (kind == PreservedAudio.KIND_DOCUMENT) recoveryStamp(file) else file.lastModified()
+      val moment = backupListingMoment(file)
       out.add(
         mapOf(
           "id" to id,
