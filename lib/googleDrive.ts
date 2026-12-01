@@ -57,6 +57,16 @@ export function connectedEmail(): string | null {
   }
 }
 
+/** Identificador estável da conta conectada: o id do Google, ou o e-mail se o id faltar. */
+export function connectedAccountKey(): string | null {
+  try {
+    const user = GoogleSignin.getCurrentUser()?.user;
+    return user?.id || user?.email?.trim().toLowerCase() || null;
+  } catch (_error) {
+    return null;
+  }
+}
+
 /** Token de acesso válido, renovando a sessão silenciosamente quando possível. */
 export async function getAccessToken(): Promise<string | null> {
   configureGoogleDrive();

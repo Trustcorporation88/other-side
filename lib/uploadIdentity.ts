@@ -244,3 +244,94 @@ export function driveIdCandidates(
   }
   return out;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Fotos e documentos mais antigos que isto, confirmados no Drive, têm a cópia local apagada. */
+export const EVICTION_WINDOW_MS = 7 * DAY_MS;
+/** As fotos e vídeos mais recentes ficam inteiros no aparelho, seja qual for a idade. */
+export const KEEP_RECENT_LOCAL_IMAGES = 300;
+export const KEEP_RECENT_LOCAL_VIDEOS = 50;
+
+/** Cópia que o OtherSide guarda no aparelho (índice de mídia preservada). */
+export type LocalCopy = {
+  id: string;
+  fileName: string;
+  sizeBytes: number;
+  kind: string;
+  originalModifiedAt?: number;
+  preservedAt: number;
+};
+
+/**
+ * Cópias locais antigas que podem sair do aparelho. Só entra a que está CONFIRMADA na
+ * listagem atual do Drive: mesmo nome, mesmo tamanho e o id que o registro guarda (é por
+ * esse id que o app baixa o arquivo de volta). O registro sozinho não basta — ele sobrevive
+ * à troca de conta Google e a arquivos apagados no Drive.
+ * Áudio nunca sai; as fotos e vídeos mais recentes também não, seja qual for a idade.
+ */
+export function localCopiesSafeToEvict<T extends LocalCopy>(
+  items: readonly T[],
+  record: Readonly<Record<string, string>>,
+  driveIndex: ReadonlyMap<string, readonly RemoteFile[]>,
+  now: number,
+): T[] {
+  const cutoff = now - EVICTION_WINDOW_MS;
+  const whenOf = (item: LocalCopy) => item.originalModifiedAt || item.preservedAt;
+  const candidates = items.filter((item) => item.kind !== 'audio').sort((a, b) => whenOf(b) - whenOf(a));
+  const keptImages = new Set(
+    candidates
+      .filter((item) => item.kind === 'image')
+      .slice(0, KEEP_RECENT_LOCAL_IMAGES)
+      .map((item) => item.id),
+  );
+  const keptVideos = new Set(
+    candidates
+      .filter((item) => item.kind === 'video')
+      .slice(0, KEEP_RECENT_LOCAL_VIDEOS)
+      .map((item) => item.id),
+  );
+  const out: T[] = [];
+  for (const item of candidates) {
+    if (keptImages.has(item.id) || keptVideos.has(item.id)) continue;
+    if (whenOf(item) >= cutoff) continue;
+    if (!isConfirmedOnDrive(record, driveIndex, item)) continue;
+    out.push(item);
+  }
+  return out;
+}
+
+function isConfirmedOnDrive(
+  record: Readonly<Record<string, string>>,
+  driveIndex: ReadonlyMap<string, readonly RemoteFile[]>,
+  item: LocalCopy,
+): boolean {
+  if (!item.fileName || !Number.isFinite(item.sizeBytes) || item.sizeBytes <= 0) return false;
+  const key = ledgerKey(item.fileName, item.sizeBytes);
+  const listed = driveIndex.get(key);
+  if (!listed || listed.length === 0) return false;
+  const recorded = [record[item.id], record[key]].filter(Boolean);
+  return listed.some((file) => recorded.includes(file.id));
+}
+
+export type LedgerScope = {
+  record: Record<string, string>;
+  /** Conta Google dona do registro. null enquanto nenhuma conta foi vista. */
+  owner: string | null;
+  /** Verdadeiro quando o registro era de outra conta e foi zerado. */
+  reset: boolean;
+};
+
+/**
+ * O registro do que já subiu vale para uma conta Google. Conta diferente da que gravou:
+ * começa vazio, e a próxima sincronização o refaz a partir da listagem do Drive novo.
+ * Registro antigo, sem dono gravado, passa a ser da conta atual. Sem conta, nada muda.
+ */
+export function scopeLedgerToAccount(
+  record: Record<string, string>,
+  owner: string | null,
+  account: string | null,
+): LedgerScope {
+  if (!account) return { record, owner, reset: false };
+  if (!owner || owner === account) return { record, owner: account, reset: false };
+  return { record: {}, owner: account, reset: true };
+}

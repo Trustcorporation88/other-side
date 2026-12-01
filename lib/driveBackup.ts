@@ -16,6 +16,7 @@ import { categoryOfKind, summarizeAudit, type AuditCategory, type CategoryAudit 
 import { readBackupSettings } from './backupSettings';
 import { materializeRecentDocuments } from './recentDocuments';
 import {
+  connectedAccountKey,
   downloadDriveText,
   ensureFolder,
   ensureSubFolder,
@@ -38,9 +39,11 @@ import {
   isCompleteDownload,
   isMonthFolderName,
   ledgerKey,
+  localCopiesSafeToEvict,
   messageRestoreAction,
   messagesNeedUpdate,
   remoteHistoryIncorporated,
+  scopeLedgerToAccount,
   shouldMoveIntoMonthFolder,
   type RemoteFile,
 } from './uploadIdentity';
@@ -56,6 +59,8 @@ export { MAX_WHATSAPP_VIDEOS_PER_SYNC, WHATSAPP_VIDEOS_DRIVE_FOLDER } from './vi
 // Registro local do que já subiu: id do item -> id do arquivo no Drive.
 // Também guarda chaves `ns:nome:tamanho`, estáveis quando o arquivo é regravado.
 const RECORD_NAME = 'drive-uploads.json';
+// Conta Google dona do registro acima. Outra conta conectada: o registro recomeça vazio.
+const RECORD_OWNER_NAME = 'drive-uploads-account.txt';
 const LOCK_NAME = 'drive-sync.lock';
 // Mesmo valor da appProperty "otherside" do mensagens.json, para reconciliar certo.
 const MESSAGES_KEY = 'mensagens';
@@ -110,7 +115,7 @@ export function readUploadRecord(): Record<string, string> {
   return readRecord();
 }
 
-function readRecord(): Record<string, string> {
+function readStoredRecord(): Record<string, string> {
   try {
     const file = recordFile();
     if (!file.exists) return {};
@@ -119,6 +124,52 @@ function readRecord(): Record<string, string> {
   } catch (_error) {
     return {};
   }
+}
+
+function recordOwnerFile(): File {
+  return new File(Paths.document, RECORD_OWNER_NAME);
+}
+
+function readRecordOwner(): string | null {
+  try {
+    const file = recordOwnerFile();
+    if (!file.exists) return null;
+    return file.textSync().trim() || null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function writeRecordOwner(owner: string): void {
+  try {
+    const file = recordOwnerFile();
+    if (!file.exists) file.create();
+    file.write(owner);
+  } catch (_error) {
+    // best effort: sem o dono gravado, a próxima leitura confere de novo
+  }
+}
+
+let recordScopedTo: string | null = null;
+
+/**
+ * Registro do que já subiu, sempre da conta Google conectada agora.
+ * Ids de arquivos de outra conta não servem para baixar nem provam que algo está no Drive.
+ */
+function readRecord(): Record<string, string> {
+  const stored = readStoredRecord();
+  const account = connectedAccountKey();
+  if (!account || account === recordScopedTo) return stored;
+  const owner = readRecordOwner();
+  const scoped = scopeLedgerToAccount(stored, owner, account);
+  if (scoped.reset) {
+    // Primeiro o registro, depois o dono: se a gravação falhar, a próxima leitura zera de novo.
+    writeRecord(scoped.record);
+    if (Object.keys(readStoredRecord()).length > 0) return scoped.record;
+  }
+  if (scoped.owner && scoped.owner !== owner) writeRecordOwner(scoped.owner);
+  recordScopedTo = account;
+  return scoped.record;
 }
 
 function writeRecord(record: Record<string, string>): void {
@@ -253,6 +304,11 @@ export async function syncNow(
     if (!folderId) return empty;
 
     const record = readRecord();
+    const recordAccount = connectedAccountKey();
+    // Se a conta Google mudar no meio da rodada, o registro desta conta não é gravado por cima.
+    const saveRecord = () => {
+      if (connectedAccountKey() === recordAccount) writeRecord(record);
+    };
     const byNameSize = indexByNameAndSize(driveFiles);
     const byId = new Set(driveFiles.map((file) => file.id));
 
@@ -462,7 +518,7 @@ export async function syncNow(
         recordChanged = true;
       }
     }
-    if (recordChanged) writeRecord(record);
+    if (recordChanged) saveRecord();
 
     const mediaItems = await collectMediaItems();
     const gallery = await collectGalleryItems();
@@ -513,7 +569,7 @@ export async function syncNow(
       const existing = findExistingUpload(byNameSize, item.fileName, item.sizeBytes, targetId ?? undefined);
       if (existing) {
         rememberUpload(record, item, existing.id);
-        writeRecord(record);
+        saveRecord();
         continue;
       }
 
@@ -549,7 +605,7 @@ export async function syncNow(
         else if (item.sizeBytes > 0) byNameSize.set(key, [stored]);
         byId.add(driveId);
         uploaded += 1;
-        writeRecord(record);
+        saveRecord();
         onProgress?.(uploaded, work.length);
         if (maxUploads && uploaded >= maxUploads) break;
       } else {
@@ -559,8 +615,9 @@ export async function syncNow(
 
     const remoteIncorporated = await incorporateRemoteMessages(token, folderId, record, driveFiles);
     const messagesSynced = await syncMessages(token, folderId, record, driveFiles, remoteIncorporated);
-    writeRecord(record);
-    evictOldLocalFiles(record);
+    saveRecord();
+    // Só a listagem que veio do Drive confirma: o que subiu agora espera a próxima rodada.
+    if (connectedAccountKey() === recordAccount) evictOldLocalFiles(record, indexByNameAndSize(driveFiles));
     await offloadCameraPhotos(byNameSize, galleryFolderIds, listed.complete);
     try {
       await materializeRecentDocuments({ token, remote: driveFiles, record });
@@ -822,12 +879,6 @@ async function syncMessages(
   }
 }
 
-// Fotos e documentos mais antigos que isto, já enviados ao Drive, têm a cópia local apagada.
-const EVICTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-// As fotos e vídeos mais recentes ficam inteiros no aparelho, seja qual for a idade.
-const KEEP_RECENT_LOCAL_IMAGES = 300;
-const KEEP_RECENT_LOCAL_VIDEOS = 50;
-
 /** Id do arquivo no Drive para um item preservado, ou null se ainda não subiu. */
 export function driveFileIdFor(id: string, fileName?: string, sizeBytes?: number): string | null {
   return driveIdCandidatesFor(id, fileName, sizeBytes)[0] ?? null;
@@ -838,33 +889,16 @@ export function driveIdCandidatesFor(id: string, fileName?: string, sizeBytes?: 
 }
 
 /**
- * Apaga a cópia local (arquivo cheio) das fotos e documentos antigos já no Drive, mantendo
- * índice e miniatura. Áudio fica sempre no aparelho: é pequeno e precisa tocar sem rede.
- * As KEEP_RECENT_LOCAL_IMAGES fotos mais recentes também nunca saem.
+ * Apaga a cópia local (arquivo cheio) das fotos e documentos antigos, mantendo índice e
+ * miniatura. Só sai a cópia que aparece na listagem do Drive desta sincronização, com o mesmo
+ * nome, tamanho e id do registro — o registro sozinho não prova que o arquivo continua lá.
+ * Áudio fica sempre no aparelho: é pequeno e precisa tocar sem rede.
  */
-function evictOldLocalFiles(record: Record<string, string>): void {
-  const cutoff = Date.now() - EVICTION_WINDOW_MS;
-  const whenOf = (item: { originalModifiedAt?: number; preservedAt: number }) =>
-    item.originalModifiedAt || item.preservedAt;
-  const items = getPreservedAudios()
-    .filter((item) => item.kind !== 'audio')
-    .sort((a, b) => whenOf(b) - whenOf(a));
-  const keptImages = new Set(
-    items
-      .filter((item) => item.kind === 'image')
-      .slice(0, KEEP_RECENT_LOCAL_IMAGES)
-      .map((item) => item.id),
-  );
-  const keptVideos = new Set(
-    items
-      .filter((item) => item.kind === 'video')
-      .slice(0, KEEP_RECENT_LOCAL_VIDEOS)
-      .map((item) => item.id),
-  );
-  for (const item of items) {
-    if (keptImages.has(item.id) || keptVideos.has(item.id)) continue;
-    if (!record[item.id] && !record[ledgerKey(item.fileName, item.sizeBytes)]) continue;
-    if (whenOf(item) >= cutoff) continue;
+function evictOldLocalFiles(
+  record: Record<string, string>,
+  listedByNameSize: ReadonlyMap<string, readonly RemoteFile[]>,
+): void {
+  for (const item of localCopiesSafeToEvict(getPreservedAudios(), record, listedByNameSize, Date.now())) {
     try {
       const local = new File(item.uri);
       if (local.exists) local.delete();
