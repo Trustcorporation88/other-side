@@ -39,6 +39,8 @@ export type PreservedAudio = {
   thumbUri: string;
   sizeBytes: number;
   sourcePackage: string;
+  /** Caminho original no disco (`path|size`), para o ligador JS espelhar accountsCompatible. */
+  sourceKey?: string;
   origin: 'received' | 'sent' | 'unknown';
   originalModifiedAt: number;
   preservedAt: number;

@@ -14,6 +14,10 @@ import {
   type LinkMedia,
   type LinkMessage,
 } from '../lib/messageMedia.ts';
+import {
+  WHATSAPP_BUSINESS_PACKAGE,
+  WHATSAPP_PACKAGE,
+} from '../lib/whatsappAccount.ts';
 
 const BASE = new Date(2026, 10, 14, 10, 0, 0).getTime();
 const MIN = 60 * 1000;
@@ -24,7 +28,7 @@ function message(id: string, text: string, minutes: number, extra: Partial<LinkM
     conversation: extra.conversation ?? 'Ana',
     sender: extra.sender ?? 'Ana',
     message: text,
-    receivedAt: BASE + minutes * MIN,
+    receivedAt: extra.receivedAt ?? BASE + minutes * MIN,
     packageName: extra.packageName ?? 'com.whatsapp',
     attachmentKind: extra.attachmentKind,
     outgoing: extra.outgoing,
@@ -42,8 +46,16 @@ function media(id: string, fileName: string, kind: string, minutes: number, extr
     origin: extra.origin ?? 'received',
     messageId: extra.messageId,
     preservedAt: extra.preservedAt,
+    sourcePath: extra.sourcePath,
   };
 }
+
+const ACCOUNTS_DOC_PATH =
+  '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/' +
+  'Media/WhatsApp Documents/Private/documento-2.pdf';
+const ACCOUNTS_PHOTO_PATH =
+  '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/' +
+  'Media/WhatsApp Images/Sent/IMG-20261130-WA0100.jpg';
 
 test('reconhece foto, áudio e documento pelo texto do aviso', () => {
   assert.equal(mediaKindOfMessage('📷 Foto'), 'image');
@@ -180,6 +192,71 @@ test('fotos seguidas de pessoas diferentes ficam na ordem de chegada', () => {
   );
   assert.equal(links.mediaByMessage.get('ana'), 'primeira');
   assert.equal(links.mediaByMessage.get('bia'), 'segunda');
+});
+
+test('1902 Business: ligação nativa por messageId mantém PDF em accounts 1001', () => {
+  const noticeAt = 1_796_076_113_953;
+  const fileAt = 1_796_071_531_146;
+  const card = message('fdc2801c8ffa', '📄 documento-2.pdf (1 página)', 0, {
+    packageName: WHATSAPP_BUSINESS_PACKAGE,
+    conversation: 'FR 0223',
+    sender: 'FR 0223',
+    attachmentKind: 'document',
+    receivedAt: noticeAt,
+  });
+  const file = media('pdf-1745', 'documento-2.pdf', 'document', 0, {
+    sourcePackage: WHATSAPP_PACKAGE,
+    messageId: 'fdc2801c8ffa',
+    sizeBytes: 55_489,
+    moment: fileAt,
+    preservedAt: noticeAt,
+    sourcePath: ACCOUNTS_DOC_PATH,
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('fdc2801c8ffa'), 'pdf-1745');
+  const merged = mergeLinks([card], [file], { mediaByMessage: {}, media: {} });
+  assert.equal(merged.mediaByMessage.get('fdc2801c8ffa'), 'pdf-1745');
+});
+
+test('1748 Business: ligação nativa por messageId mantém foto em accounts 1001 Sent', () => {
+  const noticeAt = 1_796_071_541_000;
+  const fileAt = 1_796_071_541_973;
+  const card = message('fdc2801c8ffa-photo', '📷 Enviou uma foto', 0, {
+    packageName: WHATSAPP_BUSINESS_PACKAGE,
+    conversation: 'FR 0223',
+    sender: 'FR 0223',
+    attachmentKind: 'image',
+    receivedAt: noticeAt,
+  });
+  const file = media('foto-1001', 'IMG-20261130-WA0100.jpg', 'image', 0, {
+    sourcePackage: WHATSAPP_PACKAGE,
+    messageId: 'fdc2801c8ffa-photo',
+    sizeBytes: 87_834,
+    moment: fileAt,
+    preservedAt: noticeAt,
+    sourcePath: ACCOUNTS_PHOTO_PATH,
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('fdc2801c8ffa-photo'), 'foto-1001');
+});
+
+test('1902 Business: heurística pelo nome liga PDF accounts quando messageId vazio', () => {
+  const noticeAt = 1_796_076_113_953;
+  const card = message('doc-heur', '📄 documento-2.pdf (1 página)', 0, {
+    packageName: WHATSAPP_BUSINESS_PACKAGE,
+    conversation: 'FR 0223',
+    attachmentKind: 'document',
+    receivedAt: noticeAt,
+  });
+  const file = media('pdf-h', 'documento-2.pdf', 'document', 0, {
+    sourcePackage: WHATSAPP_PACKAGE,
+    sizeBytes: 55_489,
+    moment: 1_796_071_531_146,
+    preservedAt: noticeAt,
+    sourcePath: ACCOUNTS_DOC_PATH,
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.get('doc-heur'), 'pdf-h');
 });
 
 test('não liga arquivo de outra conta, enviado ou fora da janela', () => {

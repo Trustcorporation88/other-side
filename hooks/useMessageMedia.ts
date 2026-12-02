@@ -13,6 +13,7 @@ import {
 } from '@otherside/notification-capture';
 import {
   mergeLinks,
+  sourcePathFromSourceKey,
   type LinkMedia,
   type MediaSender,
   type StoredLinks,
@@ -105,6 +106,7 @@ function toLinkMedia(item: PreservedAudio): LinkMedia {
     origin: item.origin,
     messageId: item.messageId || undefined,
     preservedAt: preserved,
+    sourcePath: sourcePathFromSourceKey(item.sourceKey),
   };
 }
 
