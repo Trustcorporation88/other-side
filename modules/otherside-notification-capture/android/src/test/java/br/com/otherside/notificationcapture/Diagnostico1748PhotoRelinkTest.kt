@@ -16,8 +16,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class Diagnostico1748PhotoRelinkTest {
-  private val noticeAt = 1_796_071_541_000L // 2026-11-30 17:45:41.000 -0300
-  private val fileAt = 1_796_071_541_973L // 2026-11-30 17:45:41.973 -0300
+  // Horários literais do diagnóstico, mas âncorados em "agora" para needsLookup não expirar com o relógio da CI.
+  private val noticeAt = System.currentTimeMillis() - 60_000L // Δ diagnostic: w4b 17:45:41
+  private val fileAt = noticeAt + 973L // mesmo segundo que o diagnóstico (+973 ms)
   private val size = 87_834L
   private val photoPath =
     "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/" +
