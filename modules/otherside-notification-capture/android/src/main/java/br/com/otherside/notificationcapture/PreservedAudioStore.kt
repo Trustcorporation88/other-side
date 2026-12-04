@@ -218,6 +218,22 @@ internal object PreservedAudioStore {
     return if (original.isFile && original.length() >= record.sizeBytes && original.length() > 0L) original else null
   }
 
+  /** Mantém a ligação da mídia quando dois ids de mensagem viram um só. */
+  fun remapMessageId(context: Context, fromId: String, toId: String) {
+    if (fromId.isBlank() || toId.isBlank() || fromId == toId) return
+    synchronized(lock) {
+      val current = loaded(context)
+      var touched = false
+      for (index in 0 until current.length()) {
+        val record = current.optJSONObject(index) ?: continue
+        if (record.optString("messageId") != fromId) continue
+        record.put("messageId", toId)
+        touched = true
+      }
+      if (touched) store(context, current)
+    }
+  }
+
   fun delete(context: Context, id: String) = synchronized(lock) {
     val current = loaded(context)
     val updated = JSONArray()

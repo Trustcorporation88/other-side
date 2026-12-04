@@ -40,7 +40,7 @@ internal data class ParsedNotice(
 internal object NotificationContent {
   /** WhatsApp põe o contador de não lidas no título do grupo; não pode mudar a identidade da conversa. */
   private val UNREAD_COUNT_SUFFIX = Regex(
-    """\s*\(\s*\d+\s+(?:mensagens?|messages?)\s*\)\s*$""",
+    """[\s\u00a0]*\([\s\u00a0]*\d+[\s\u00a0]+(?:mensagens?|messages?)[\s\u00a0]*\)[\s\u00a0]*$""",
     RegexOption.IGNORE_CASE,
   )
 

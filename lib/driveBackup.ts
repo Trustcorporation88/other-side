@@ -3,8 +3,10 @@ import { File, Paths } from 'expo-file-system';
 import {
   deleteGalleryItems,
   getAllWhatsAppMedia,
+  clearMessageOverflow,
   getCapturedNotifications,
   getGalleryBackupItems,
+  getMessageOverflow,
   getPreservedAudios,
   hasGalleryAccess,
   isCharging,
@@ -47,6 +49,7 @@ import {
   shouldMoveIntoMonthFolder,
   type RemoteFile,
 } from './uploadIdentity';
+import { mergeMessagesForDriveUpload } from './messageBackupSnapshot';
 import {
   driveUploadDestination,
   MAX_WHATSAPP_VIDEOS_PER_SYNC,
@@ -797,7 +800,10 @@ export async function auditBackup(): Promise<BackupAudit | null> {
 }
 
 function writeMessagesSnapshot(): File | null {
-  const notifications = getCapturedNotifications();
+  const notifications = mergeMessagesForDriveUpload(
+    getCapturedNotifications(),
+    getMessageOverflow(),
+  );
   if (notifications.length === 0) return null;
   const tmp = new File(Paths.cache, 'otherside-mensagens.json');
   if (tmp.exists) tmp.delete();
@@ -846,6 +852,7 @@ async function syncMessages(
   remoteIncorporated: boolean,
 ): Promise<boolean> {
   try {
+    const overflowIds = getMessageOverflow().map((item) => item.id);
     const tmp = writeMessagesSnapshot();
     if (!tmp) return false;
     const local = { size: tmp.size, md5: tmp.md5 };
@@ -857,6 +864,7 @@ async function syncMessages(
       // Sem incorporar o arquivo remoto, não substitui o backup por um histórico mais curto.
       if (!remoteIncorporated) return false;
       const ok = await uploadMedia(token, remote.id, tmp.uri, 'application/json');
+      if (ok && overflowIds.length > 0) clearMessageOverflow(overflowIds);
       // Falha transitória não cria outro mensagens.json.
       return ok;
     }
@@ -871,6 +879,7 @@ async function syncMessages(
     });
     if (driveId) {
       record[MESSAGES_KEY] = driveId;
+      if (overflowIds.length > 0) clearMessageOverflow(overflowIds);
       return true;
     }
     return false;

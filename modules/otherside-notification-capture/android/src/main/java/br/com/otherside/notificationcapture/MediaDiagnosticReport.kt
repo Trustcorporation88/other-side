@@ -118,7 +118,13 @@ internal object MediaDiagnosticReport {
         line("")
         section("MediaStore recente (WhatsApp / Business)") { appendMediaStore(emit, context, now) }
         line("")
-        section("Últimos avisos (~$NOTICE_LIMIT)") { appendNotices(emit, context, now) }
+        section("Últimos avisos (~$NOTICE_LIMIT)") {
+          line(
+            "localCount=${OtherSideNotificationStore.getAll(context).size} " +
+              "overflowPendingDrive=${MessageOverflowStore.count(context)}",
+          )
+          appendNotices(emit, context, now)
+        }
         line("")
         section("Últimos documentos (~$MEDIA_NOTICE_LIMIT)") {
           appendMediaKindNotices(emit, context, now, PreservedAudio.KIND_DOCUMENT)

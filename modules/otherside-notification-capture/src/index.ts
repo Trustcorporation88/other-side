@@ -77,6 +77,7 @@ type NativeEvents = {
   onGalleryChanged: (event: { at: number }) => void;
   onWhatsAppVideoReady: (event: { at: number }) => void;
   onNotificationsRestored: (event: { at: number }) => void;
+  onMessageOverflow: (event: { at: number }) => void;
 };
 
 type NativeModule = {
@@ -87,6 +88,9 @@ type NativeModule = {
   isListenerEnabled: () => boolean;
   openNotificationSettings: () => void;
   getCapturedNotifications: () => CapturedNotification[];
+  getMessageOverflow: () => CapturedNotification[];
+  getMessageOverflowCount: () => number;
+  clearMessageOverflow: (ids: string[]) => void;
   deleteCapturedNotification: (id: string) => void;
   clearCapturedNotifications: () => void;
   restoreCapturedNotifications?: (raw: string) => string;
@@ -162,6 +166,40 @@ export function getCapturedNotifications(): CapturedNotification[] {
     return asArray(nativeModule?.getCapturedNotifications());
   } catch (_error) {
     return [];
+  }
+}
+
+export function getMessageOverflow(): CapturedNotification[] {
+  try {
+    return asArray(nativeModule?.getMessageOverflow());
+  } catch (_error) {
+    return [];
+  }
+}
+
+export function getMessageOverflowCount(): number {
+  try {
+    return nativeModule?.getMessageOverflowCount() ?? 0;
+  } catch (_error) {
+    return 0;
+  }
+}
+
+export function clearMessageOverflow(ids: string[]): void {
+  try {
+    nativeModule?.clearMessageOverflow(ids);
+  } catch (_error) {
+    // Best effort.
+  }
+}
+
+export function addMessageOverflowListener(listener: () => void) {
+  try {
+    return (
+      nativeModule?.addListener('onMessageOverflow', () => listener()) ?? { remove: () => undefined }
+    );
+  } catch (_error) {
+    return { remove: () => undefined };
   }
 }
 

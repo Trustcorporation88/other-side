@@ -21,7 +21,9 @@ internal object CapturedMessageLog {
   fun incorporate(existing: JSONArray, incoming: List<IncomingCapture>): IncorporateResult {
     val records = ArrayList<CapturedNotification>(existing.length() + incoming.size)
     for (index in 0 until existing.length()) {
-      existing.optJSONObject(index)?.let { records.add(CapturedNotification.fromJson(it)) }
+      existing.optJSONObject(index)?.let {
+        records.add(GroupUnreadConversation.normalize(CapturedNotification.fromJson(it)))
+      }
     }
     val changed = ArrayList<CapturedNotification>()
     for (item in incoming.sortedBy { it.notification.receivedAt }) {
@@ -82,7 +84,7 @@ internal object CapturedMessageLog {
     item: IncomingCapture,
     changed: MutableList<CapturedNotification>,
   ) {
-    val incoming = item.notification
+    val incoming = GroupUnreadConversation.normalize(item.notification)
     val sameId = records.indexOfFirst { it.id == incoming.id }
     if (sameId >= 0) {
       val updated = preserveStoredMessage(records[sameId], incoming)
@@ -126,6 +128,19 @@ internal object CapturedMessageLog {
       }
     }
 
+    val duplicateIndex = records.indexOfFirst { existing ->
+      existing.id != incoming.id &&
+        GroupUnreadConversation.shouldMergeUnreadSuffixDuplicate(existing, incoming)
+    }
+    if (duplicateIndex >= 0) {
+      val merged = GroupUnreadConversation.mergePair(records[duplicateIndex], incoming)
+      if (merged != records[duplicateIndex]) {
+        records[duplicateIndex] = merged
+        changed.add(merged)
+      }
+      return
+    }
+
     val stored = incoming.copy(
       deleted = incoming.deleted || DeletedMessage.isPlaceholder(incoming.message),
       textPreserved = incoming.textPreserved && !DeletedMessage.isPlaceholder(incoming.message),
@@ -137,7 +152,8 @@ internal object CapturedMessageLog {
   private fun sameSlot(current: CapturedNotification, incoming: CapturedNotification): Boolean {
     return current.packageName == incoming.packageName &&
       current.receivedAt == incoming.receivedAt &&
-      normalize(current.conversation) == normalize(incoming.conversation) &&
+      normalize(NotificationContent.stableConversationTitle(current.conversation)) ==
+      normalize(NotificationContent.stableConversationTitle(incoming.conversation)) &&
       normalize(current.sender) == normalize(incoming.sender)
   }
 
