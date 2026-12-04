@@ -27,6 +27,7 @@ class OtherSideNotificationCaptureModule : Module() {
       "onGalleryChanged",
       "onWhatsAppVideoReady",
       "onNotificationsRestored",
+      "onMessageOverflow",
     )
 
     OnCreate {
@@ -56,6 +57,22 @@ class OtherSideNotificationCaptureModule : Module() {
     Function("getCapturedNotifications") {
       val context = appContext.reactContext ?: return@Function emptyList<Map<String, Any>>()
       OtherSideNotificationStore.getAll(context).map { it.toMap() }
+    }
+
+    Function("getMessageOverflow") {
+      val context = appContext.reactContext ?: return@Function emptyList<Map<String, Any>>()
+      MessageOverflowStore.readAll(context).map { it.toMap() }
+    }
+
+    Function("clearMessageOverflow") { ids: List<String> ->
+      val context = appContext.reactContext ?: return@Function Unit
+      MessageOverflowStore.removeIds(context, ids)
+      Unit
+    }
+
+    Function("getMessageOverflowCount") {
+      val context = appContext.reactContext ?: return@Function 0
+      MessageOverflowStore.count(context)
     }
 
     Function("deleteCapturedNotification") { id: String ->
@@ -270,6 +287,10 @@ class OtherSideNotificationCaptureModule : Module() {
 
   internal fun emitNotificationsRestored() {
     sendEvent("onNotificationsRestored", mapOf("at" to System.currentTimeMillis()))
+  }
+
+  internal fun emitMessageOverflow() {
+    sendEvent("onMessageOverflow", mapOf("at" to System.currentTimeMillis()))
   }
 
   internal fun emitAudioPreserved(audio: PreservedAudio) {

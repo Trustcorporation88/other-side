@@ -3,6 +3,7 @@ import { AppState, Platform } from 'react-native';
 
 import {
   addGalleryChangedListener,
+  addMessageOverflowListener,
   addWhatsAppVideoReadyListener,
   isNativeAvailable,
   isOnWifi,
@@ -42,6 +43,10 @@ export function DriveBackupRuntime() {
       if (readBackupSettings().wifiOnly && !isOnWifi()) return;
       void syncNow(undefined, 4, { focus: 'whatsapp-video' });
     });
+    const overflow = addMessageOverflowListener(() => {
+      if (!isDriveConnected()) return;
+      void syncNow();
+    });
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') boot();
     });
@@ -49,6 +54,7 @@ export function DriveBackupRuntime() {
     return () => {
       gallery.remove();
       videos.remove();
+      overflow.remove();
       appState.remove();
     };
   }, []);

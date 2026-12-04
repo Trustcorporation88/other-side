@@ -82,18 +82,30 @@ internal data class CapturedNotification(
 internal object OtherSideNotificationStore {
   private const val PREFS_NAME = "otherside_notification_capture"
   private const val RECORDS_KEY = "records"
+  private const val MIGRATION_UNREAD_SUFFIX_KEY = "migration_unread_suffix_v1"
   private val lock = Any()
 
-  fun save(context: Context, notification: CapturedNotification): Boolean =
-    saveIncoming(context, listOf(IncomingCapture(notification, matchDeletionByTime = false))).isNotEmpty()
+  fun save(context: Context, notification: CapturedNotification): Boolean {
+    val before = readJson(context).toString()
+    val changed = saveIncoming(context, listOf(IncomingCapture(notification, matchDeletionByTime = false)))
+    val after = readJson(context).toString()
+    return changed.isNotEmpty() || before != after
+  }
 
   /** Guarda várias mensagens da mesma notificação. Devolve só o que mudou. */
   fun saveIncoming(context: Context, incoming: List<IncomingCapture>): List<CapturedNotification> = synchronized(lock) {
     if (incoming.isEmpty()) return emptyList()
     val original = readJson(context)
-    val incorporated = CapturedMessageLog.incorporate(deduplicate(original), incoming)
-    val next = NotificationAccountCap.cap(newestFirst(deduplicate(incorporated.records)))
-    if (next.toString() != original.toString()) writeJson(context, next)
+    val incorporated = CapturedMessageLog.incorporate(maintainStored(context, original), incoming)
+    val capped = NotificationAccountCap.capWithEviction(
+      newestFirst(deduplicate(context, incorporated.records)),
+    )
+    if (capped.evicted.isNotEmpty()) {
+      MessageOverflowStore.append(context, capped.evicted)
+      OtherSideNotificationCaptureModule.getInstance()?.emitMessageOverflow()
+    }
+    val next = capped.kept
+    if (next.toString() != original.toString() || capped.evicted.isNotEmpty()) writeJson(context, next)
     val keptIds = HashSet<String>()
     for (index in 0 until next.length()) {
       next.optJSONObject(index)?.optString("id")?.takeIf { it.isNotEmpty() }?.let(keptIds::add)
@@ -103,8 +115,12 @@ internal object OtherSideNotificationStore {
 
   fun getAll(context: Context): List<CapturedNotification> = synchronized(lock) {
     val original = readJson(context)
-    val records = newestFirst(deduplicate(original))
-    if (records.length() != original.length()) writeJson(context, records)
+    val records = newestFirst(deduplicate(context, maintainStored(context, original)))
+    if (records.length() != original.length() ||
+      records.toString() != original.toString()
+    ) {
+      writeJson(context, records)
+    }
     buildList {
       for (index in 0 until records.length()) {
         records.optJSONObject(index)?.let { add(CapturedNotification.fromJson(it)) }
@@ -180,24 +196,82 @@ internal object OtherSideNotificationStore {
     }
   }
 
-  /** Remove mensagens repetidas que já ficaram gravadas pela versão anterior. */
-  private fun deduplicate(records: JSONArray): JSONArray {
+  /**
+   * Título estável + merge pontual do histórico que só mudou "(N mensagens)".
+   */
+  private fun maintainStored(context: Context, records: JSONArray): JSONArray {
+    val prefs = preferences(context)
+    if (prefs.getBoolean(MIGRATION_UNREAD_SUFFIX_KEY, false)) {
+      return normalizeConversationsJson(records)
+    }
+    val merged = mergeDuplicateUnreadSuffix(context, records)
+    prefs.edit().putBoolean(MIGRATION_UNREAD_SUFFIX_KEY, true).apply()
+    return normalizeConversationsJson(merged)
+  }
+
+  private fun normalizeConversationsJson(records: JSONArray): JSONArray = JSONArray().apply {
+    for (index in 0 until records.length()) {
+      val record = records.optJSONObject(index) ?: continue
+      val copy = JSONObject(record.toString())
+      copy.put(
+        "conversation",
+        NotificationContent.stableConversationTitle(copy.optString("conversation")),
+      )
+      put(copy)
+    }
+  }
+
+  private fun mergeDuplicateUnreadSuffix(context: Context, records: JSONArray): JSONArray {
+    val items = ArrayList<CapturedNotification>(records.length())
+    for (index in 0 until records.length()) {
+      records.optJSONObject(index)?.let {
+        items.add(GroupUnreadConversation.normalize(CapturedNotification.fromJson(it)))
+      }
+    }
+    return JSONArray().apply {
+      collapseUnreadSuffixOnly(context, items).forEach { put(it.toJson()) }
+    }
+  }
+
+  /** Remove repetidas; funde só títulos com "(N mensagens)" diferentes. */
+  private fun deduplicate(context: Context, records: JSONArray): JSONArray {
+    val items = ArrayList<CapturedNotification>(records.length())
+    for (index in 0 until records.length()) {
+      records.optJSONObject(index)?.let {
+        items.add(GroupUnreadConversation.normalize(CapturedNotification.fromJson(it)))
+      }
+    }
+    val collapsed = collapseUnreadSuffixOnly(context, items)
     val seen = HashSet<String>()
     return JSONArray().apply {
-      for (index in 0 until records.length()) {
-        val record = records.optJSONObject(index) ?: continue
-        if (seen.add(fingerprint(record))) put(record)
+      for (notice in collapsed) {
+        val key = GroupUnreadConversation.dedupKey(notice)
+        if (seen.add(key)) put(notice.toJson())
       }
     }
   }
 
-  private fun fingerprint(record: JSONObject): String = NotificationFingerprint.dedupKey(
-    packageName = record.optString("packageName"),
-    conversation = record.optString("conversation"),
-    sender = record.optString("sender"),
-    message = record.optString("message"),
-    receivedAt = record.optLong("receivedAt"),
-  )
+  private fun collapseUnreadSuffixOnly(
+    context: Context,
+    notices: List<CapturedNotification>,
+  ): List<CapturedNotification> {
+    val out = ArrayList<CapturedNotification>(notices.size)
+    for (notice in notices) {
+      val mergeIndex = out.indexOfFirst { existing ->
+        GroupUnreadConversation.shouldMergeUnreadSuffixDuplicate(existing, notice)
+      }
+      if (mergeIndex < 0) {
+        out.add(notice)
+        continue
+      }
+      val combined = GroupUnreadConversation.mergePair(out[mergeIndex], notice)
+      if (combined.id != notice.id) {
+        PreservedAudioStore.remapMessageId(context, notice.id, combined.id)
+      }
+      out[mergeIndex] = combined
+    }
+    return out
+  }
 
   private fun writeJson(context: Context, records: JSONArray) {
     preferences(context).edit().putString(RECORDS_KEY, records.toString()).apply()

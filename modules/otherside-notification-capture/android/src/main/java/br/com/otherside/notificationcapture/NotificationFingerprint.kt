@@ -27,8 +27,13 @@ internal object NotificationFingerprint {
     receivedAt: Long,
     message: String,
   ): String = hash(
-    listOf(packageName, conversation, sender, receivedAt.toString(), message)
-      .joinToString("\u0000") { normalize(it) },
+    listOf(
+      packageName,
+      NotificationContent.stableConversationTitle(conversation),
+      sender,
+      receivedAt.toString(),
+      message,
+    ).joinToString("\u0000") { normalize(it) },
   )
 
   /** Assinatura de conteúdo usada apenas para limpar cópias idênticas já existentes. */
@@ -38,8 +43,12 @@ internal object NotificationFingerprint {
     sender: String,
     message: String,
   ): String = hash(
-    listOf(packageName, conversation, sender, message)
-      .joinToString("\u0000") { normalize(it) },
+    listOf(
+      packageName,
+      NotificationContent.stableConversationTitle(conversation),
+      sender,
+      message,
+    ).joinToString("\u0000") { normalize(it) },
   )
 
   /**
@@ -56,7 +65,12 @@ internal object NotificationFingerprint {
   ): String {
     // "📄 doc.pdf" e "📄 doc.pdf (1 página)" são o mesmo aviso — sem isso saem dois cartões.
     val normalized = NoticeDocumentMatch.messageForDedup(message)
-    val base = content(packageName, conversation, sender, normalized)
+    val base = content(
+      packageName,
+      NotificationContent.stableConversationTitle(conversation),
+      sender,
+      normalized,
+    )
     if (!DeletedMessage.isPlaceholder(normalized) && !isMediaPlaceholder(normalized)) return base
     // Documento com nome de arquivo: a identidade é o PDF, não o milissegundo do post.
     if (NoticeDocumentMatch.fileNameFromMessage(normalized) != null) return base
