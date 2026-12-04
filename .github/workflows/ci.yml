@@ -45,7 +45,7 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
       - name: Message to media link tests
-        run: node --experimental-strip-types --test scripts/test_message_media.ts scripts/test_media_cache.ts scripts/test_message_links.ts scripts/test_message_order.ts scripts/test_whatsapp_progress.ts
+        run: node --experimental-strip-types --test scripts/test_message_media.ts scripts/test_media_cache.ts scripts/test_message_links.ts scripts/test_message_order.ts scripts/test_notification_time.ts scripts/test_whatsapp_progress.ts
 
       - name: Expo web export
         run: npx expo export --platform web

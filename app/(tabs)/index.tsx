@@ -22,6 +22,7 @@ import {
   type LinkableKind,
 } from '@/lib/messageMedia';
 import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
+import { formatNotificationTime } from '@/lib/notificationTime';
 import {
   normalizeWhatsAppPackage,
   presentWhatsAppAccounts,
@@ -40,13 +41,6 @@ const colors = {
   muted: '#A8B8CA',
   amber: '#F1B65B',
 };
-
-function formatNotificationTime(timestamp: number) {
-  return new Date(timestamp).toLocaleTimeString('pt-BR', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 function getAudioStatusLabel(status: string) {
   if (status === 'not_accessible') return 'O aviso aponta um áudio, mas o Android bloqueou o acesso.';

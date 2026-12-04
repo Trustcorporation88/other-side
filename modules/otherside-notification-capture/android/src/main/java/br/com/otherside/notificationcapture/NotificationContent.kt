@@ -38,6 +38,15 @@ internal data class ParsedNotice(
  * como reserva: no WhatsApp ela passa a "Mensagem apagada" e esconderia o resto da lista.
  */
 internal object NotificationContent {
+  /** WhatsApp põe o contador de não lidas no título do grupo; não pode mudar a identidade da conversa. */
+  private val UNREAD_COUNT_SUFFIX = Regex(
+    """\s*\(\s*\d+\s+(?:mensagens?|messages?)\s*\)\s*$""",
+    RegexOption.IGNORE_CASE,
+  )
+
+  internal fun stableConversationTitle(raw: String): String =
+    raw.trim().replace(UNREAD_COUNT_SUFFIX, "").trim()
+
   fun parse(
     postTime: Long,
     title: String,
@@ -47,8 +56,8 @@ internal object NotificationContent {
     conversationTitle: String,
     messaging: List<MessagingLine>,
   ): List<ParsedNotice> {
-    val trimmedTitle = title.trim()
-    val conversation = conversationTitle.trim().ifBlank { trimmedTitle }
+    val trimmedTitle = stableConversationTitle(title)
+    val conversation = stableConversationTitle(conversationTitle).ifBlank { trimmedTitle }
     val fromMessaging = messaging.mapNotNull { line ->
       val body = line.text.trim()
       if (conversation.isBlank()) return@mapNotNull null

@@ -64,6 +64,24 @@ class NotificationContentTest {
   }
 
   @Test
+  fun `titulo de grupo perde contador de nao lidas`() {
+    val notices = NotificationContent.parse(
+      postTime = 100,
+      title = "REPUBLICA EEL (35 mensagens)",
+      text = "📷 Enviou uma foto",
+      bigText = "",
+      lines = emptyList(),
+      conversationTitle = "REPUBLICA EEL (35 mensagens)",
+      messaging = listOf(
+        MessagingLine("📷 Enviou uma foto", 46_000L, "~ Eng Reginaldo F Costa"),
+      ),
+    )
+
+    assertEquals(1, notices.size)
+    assertEquals("REPUBLICA EEL", notices[0].conversation)
+  }
+
+  @Test
   fun `o id muda quando o texto vira aviso, o horario da mensagem nao`() {
     val real = ParsedNotice(
       conversation = "Cliente",

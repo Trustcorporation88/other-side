@@ -112,6 +112,34 @@ class NotificationFingerprintTest {
   }
 
   @Test
+  fun `figurinha conta como aviso de imagem para dedup por horario`() {
+    assertTrue(NotificationFingerprint.isMediaPlaceholder("💜 Enviou uma figurinha"))
+    val first = NotificationFingerprint.dedupKey(
+      "com.whatsapp",
+      "PM",
+      "Bambi",
+      "💜 Enviou uma figurinha",
+      1_735_299_120_000L,
+    )
+    val replay = NotificationFingerprint.dedupKey(
+      "com.whatsapp",
+      "PM",
+      "Bambi",
+      "💜 Enviou uma figurinha",
+      1_735_299_120_000L,
+    )
+    val otherTime = NotificationFingerprint.dedupKey(
+      "com.whatsapp",
+      "PM",
+      "Bambi",
+      "💜 Enviou uma figurinha",
+      1_735_299_180_000L,
+    )
+    assertEquals(first, replay)
+    assertNotEquals(first, otherTime)
+  }
+
+  @Test
   fun `documento com e sem pagina colapsa e foto nao usa messageForDedup`() {
     val withPage = NotificationFingerprint.dedupKey(
       "com.whatsapp.w4b",
