@@ -200,6 +200,46 @@ class CapturedMessageLogTest {
   }
 
   @Test
+  fun `contador no titulo do grupo nao duplica a mesma foto`() {
+    val key = "0|com.whatsapp|99|grupo"
+    val at = 1_735_300_046_000L
+    fun incoming(unread: Int): IncomingCapture {
+      val parsed = NotificationContent.parse(
+        postTime = at,
+        title = "REPUBLICA EEL ($unread mensagens)",
+        text = "📷 Enviou uma foto",
+        bigText = "",
+        lines = emptyList(),
+        conversationTitle = "REPUBLICA EEL ($unread mensagens)",
+        messaging = listOf(
+          MessagingLine("📷 Enviou uma foto", at, "~ Eng Reginaldo F Costa"),
+        ),
+      ).single()
+      val id = NotificationContent.idFor("com.whatsapp", key, parsed)
+      return IncomingCapture(
+        notification = CapturedNotification(
+          id = id,
+          conversation = parsed.conversation,
+          sender = parsed.sender,
+          message = parsed.message,
+          receivedAt = parsed.receivedAt,
+          packageName = "com.whatsapp",
+          isDemo = false,
+          audioStatus = AudioAttachmentDiagnostics.NOT_APPLICABLE,
+          attachmentKind = PreservedAudio.KIND_IMAGE,
+        ),
+        matchDeletionByTime = parsed.matchDeletionByTime,
+      )
+    }
+
+    val first = CapturedMessageLog.incorporate(JSONArray(), listOf(incoming(34)))
+    val second = CapturedMessageLog.incorporate(first.records, listOf(incoming(35)))
+
+    assertEquals(1, second.records.length())
+    assertEquals("REPUBLICA EEL", second.records.getJSONObject(0).getString("conversation"))
+  }
+
+  @Test
   fun `se o texto chegar depois do aviso, o aviso nao fica no lugar`() {
     val stored = CapturedMessageLog.incorporate(JSONArray(), listOf(notice("aviso", "Mensagem apagada", 1_000)))
     val next = CapturedMessageLog.incorporate(

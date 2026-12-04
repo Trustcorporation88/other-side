@@ -17,7 +17,7 @@ internal object NotificationVideo {
   private val VIDEO_CAPTION = Regex("^v[ií]deo:\\s+\\S.*$", RegexOption.IGNORE_CASE)
   private val PHOTO_EMOJI = Regex("[\uD83D\uDCF7\uD83D\uDCF8]")
   private val PHOTO_LINE = Regex(
-    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?(?:fotos?|imagens?|photos?|images?)$",
+    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?(?:fotos?|imagens?|photos?|images?|figurinhas?|stickers?)$",
     RegexOption.IGNORE_CASE,
   )
   private val DOC_EMOJI = Regex("[\uD83D\uDCC4\uD83D\uDCCE]")
