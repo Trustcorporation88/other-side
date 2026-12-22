@@ -107,7 +107,8 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         val declaredAudio = !declaredVideo && !skipAsPlainVideo && (
           copiedAudio || keptMentionsAudio || mimeLower.startsWith("audio/") || mimeLower == "application/ogg"
         )
-        val declaredImage = !declaredVideo && !skipAsPlainVideo && !declaredAudio && (
+        val declaredImage = !declaredVideo && !skipAsPlainVideo && !declaredAudio &&
+          !NotificationVideo.isStickerNotice(kept.message) && (
           mimeLower.startsWith("image/") || NotificationVideo.isImageNotice(kept.message)
         )
         val declaredDocument = !declaredVideo && !skipAsPlainVideo && !declaredAudio && !declaredImage &&

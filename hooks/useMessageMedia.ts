@@ -100,12 +100,13 @@ function toLinkMedia(item: PreservedAudio): LinkMedia {
     id: item.id,
     fileName: item.fileName,
     kind: item.kind,
-    moment: original,
+    moment: item.kind === 'image' && item.fileModifiedAt ? item.fileModifiedAt : original,
     sizeBytes: item.sizeBytes,
     sourcePackage: item.sourcePackage,
     origin: item.origin,
     messageId: item.messageId || undefined,
     preservedAt: preserved,
+    fileModifiedAt: item.fileModifiedAt || undefined,
     sourcePath: sourcePathFromSourceKey(item.sourceKey),
   };
 }

@@ -82,6 +82,7 @@ internal object NotificationFingerprint {
     if (trimmed.isEmpty()) return false
     return NotificationVideo.isVideoNotice(trimmed) ||
       NotificationVideo.isImageNotice(trimmed) ||
+      NotificationVideo.isStickerNotice(trimmed) ||
       AudioAttachmentDiagnostics.mentionsAudio(trimmed) ||
       NotificationVideo.isDocumentNotice(trimmed)
   }

@@ -1208,12 +1208,12 @@ internal object WhatsAppAudioPreserver {
   }
 
   private fun seekStoredNoticeImages(context: Context) {
+    unlinkInvalidImageLinks(context)
     val now = System.currentTimeMillis()
     val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
     val notices = OtherSideNotificationStore.getAll(context).mapNotNull { record ->
       if (WhatsAppSystemNotice.isHiddenProgress(record)) return@mapNotNull null
-      val imageNotice = record.attachmentKind == PreservedAudio.KIND_IMAGE ||
-        NotificationVideo.isImageNotice(record.message)
+      val imageNotice = isPhotoNotice(record)
       if (!imageNotice) return@mapNotNull null
       val linked = images.any { it.messageId == record.id }
       if (linked) return@mapNotNull null
@@ -1232,6 +1232,7 @@ internal object WhatsAppAudioPreserver {
   }
 
   internal fun seekNoticeImages(context: Context, notices: List<NoticeImageMatch.Notice>) {
+    unlinkInvalidImageLinks(context)
     if (notices.isEmpty()) return
     // A varredura de pastas / MediaStore (start) já copia; aqui só carimbamos o índice.
     stampPendingImagesFromIndex(context)
@@ -1291,7 +1292,7 @@ internal object WhatsAppAudioPreserver {
   /** FileObserver / recuperação copiou a foto: carimba o cartão pendente. */
   private fun stampPendingImageForFile(context: Context, file: File) {
     if (!file.isFile || file.length() <= 0L || !isImage(file.name)) return
-    val moment = recoveryStamp(file)
+    val moment = file.lastModified()
     val pending = synchronized(lock) { pendingNoticeImages.toList() }
     val notice = pending
       .filter {
@@ -1318,12 +1319,75 @@ internal object WhatsAppAudioPreserver {
    * em SAVED retirava o pendente sem carimbar messageId. Agora só sai se já houver
    * mídia com messageId == notice.id; e não sobrescreve messageId alheio.
    */
+  private fun isPhotoNotice(record: CapturedNotification): Boolean {
+    if (NotificationVideo.isStickerNotice(record.message)) return false
+    return record.attachmentKind == PreservedAudio.KIND_IMAGE ||
+      NotificationVideo.isImageNotice(record.message)
+  }
+
+  /** Horário real do JPEG. Ignora preservedAt e originalModifiedAt reescrito. */
+  internal fun realImageFileTime(media: PreservedAudio): Long {
+    if (media.fileModifiedAt > 0L) return media.fileModifiedAt
+    val baseKey = media.sourceKey.substringBefore("|link|")
+    val path = PartialCopyDedup.sourcePathOf(baseKey)
+      ?: baseKey.substringBefore('|').takeIf { it.startsWith("/") }
+    val disk = path?.let { File(it) }?.takeIf { it.isFile }?.lastModified() ?: 0L
+    if (disk > 0L) return disk
+    return media.originalModifiedAt
+  }
+
+  private fun imageFileIdentity(media: PreservedAudio): String =
+    media.sourceKey.substringBefore("|link|").ifBlank { "${media.fileName}|${media.sizeBytes}" }
+
+  /**
+   * Tira vínculo de figurinha, de arquivo fora da janela pelo horário real,
+   * e de JPEG repetido em cartão que não é o mais perto.
+   */
+  internal fun unlinkInvalidImageLinks(context: Context) {
+    val notices = OtherSideNotificationStore.getAll(context).associateBy { it.id }
+    val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
+    for (media in images) {
+      if (media.messageId.isBlank()) continue
+      val notice = notices[media.messageId] ?: continue
+      val fileAt = realImageFileTime(media)
+      val sameAccount = accountsCompatible(
+        notice.packageName,
+        path = PartialCopyDedup.sourcePathOf(media.sourceKey.substringBefore("|link|")).orEmpty(),
+        filePackage = media.sourcePackage,
+      )
+      val keep = isPhotoNotice(notice) &&
+        NoticeImageMatch.decideHit(fileAt, notice.receivedAt, sameAccount).accepts &&
+        imageOriginAllowedForNotice(media.origin, fileAt, notice.receivedAt)
+      if (!keep) {
+        val cleared = media.copy(messageId = "")
+        PreservedAudioStore.update(context, cleared)
+      }
+    }
+    val linked = PreservedAudioStore.getAll(context)
+      .filter { it.kind == PreservedAudio.KIND_IMAGE && it.messageId.isNotBlank() }
+      .groupBy { imageFileIdentity(it) }
+    for ((_, rows) in linked) {
+      if (rows.size < 2) continue
+      val winner = rows.minByOrNull { media ->
+        val noticeAt = notices[media.messageId]?.receivedAt ?: Long.MAX_VALUE
+        kotlin.math.abs(realImageFileTime(media) - noticeAt)
+      } ?: continue
+      for (media in rows) {
+        if (media.id == winner.id) continue
+        PreservedAudioStore.update(context, media.copy(messageId = ""))
+      }
+    }
+  }
+
   private fun stampPendingImagesFromIndex(context: Context) {
-    val pending = synchronized(lock) { pendingNoticeImages.toList() }.ifEmpty {
+    unlinkInvalidImageLinks(context)
+    val pending = synchronized(lock) { pendingNoticeImages.toList() }.filter { notice ->
+      val record = OtherSideNotificationStore.getAll(context).firstOrNull { it.id == notice.id }
+      record == null || isPhotoNotice(record)
+    }.ifEmpty {
       val now = System.currentTimeMillis()
       OtherSideNotificationStore.getAll(context).mapNotNull { record ->
-        val imageNotice = record.attachmentKind == PreservedAudio.KIND_IMAGE ||
-          NotificationVideo.isImageNotice(record.message)
+        val imageNotice = isPhotoNotice(record)
         if (!imageNotice) return@mapNotNull null
         val linked = PreservedAudioStore.getAll(context).any {
           it.kind == PreservedAudio.KIND_IMAGE && it.messageId == record.id
@@ -1339,8 +1403,8 @@ internal object WhatsAppAudioPreserver {
       }
     }
     if (pending.isEmpty()) return
-    val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
     for (notice in pending.sortedBy { it.receivedAt }) {
+      val images = PreservedAudioStore.getAll(context).filter { it.kind == PreservedAudio.KIND_IMAGE }
       val alreadyLinked = PreservedAudioStore.getAll(context).any {
         it.kind == PreservedAudio.KIND_IMAGE && it.messageId == notice.id
       }
@@ -1357,7 +1421,13 @@ internal object WhatsAppAudioPreserver {
         synchronized(lock) { pendingNoticeImages.removeAll { it.id == notice.id } }
         continue
       }
+      val taken = images
+        .filter { it.messageId.isNotBlank() }
+        .map { imageFileIdentity(it) }
+        .toSet()
       val match = images
+        .filter { !it.sourceKey.contains("|link|") }
+        .filter { imageFileIdentity(it) !in taken || it.messageId == notice.id }
         .filter {
           accountsCompatible(
             notice.packageName,
@@ -1365,22 +1435,17 @@ internal object WhatsAppAudioPreserver {
             filePackage = it.sourcePackage,
           )
         }
+        .filter { it.messageId.isBlank() || it.messageId == notice.id }
         .filter {
-          val moments = listOf(it.originalModifiedAt, it.preservedAt).filter { m -> m > 0L }
-          moments.any { moment ->
-            NoticeImageMatch.decideHit(moment, notice.receivedAt, sameAccount = true).accepts &&
-              imageOriginAllowedForNotice(it.origin, moment, notice.receivedAt)
-          }
+          val fileAt = realImageFileTime(it)
+          fileAt > 0L &&
+            NoticeImageMatch.decideHit(fileAt, notice.receivedAt, sameAccount = true).accepts &&
+            imageOriginAllowedForNotice(it.origin, fileAt, notice.receivedAt)
         }
         .minByOrNull { media ->
           val ours = if (media.messageId == notice.id) 0 else 1
-          val blank = if (media.messageId.isBlank()) 0 else 1
-          val moment = listOf(media.originalModifiedAt, media.preservedAt)
-            .filter { it > 0L }
-            .minByOrNull { kotlin.math.abs(it - notice.receivedAt) }
-            ?: media.preservedAt
-          ours * 2_000_000_000L + blank * 1_000_000_000L +
-            kotlin.math.abs(moment - notice.receivedAt)
+          val fileAt = realImageFileTime(media)
+          ours * 2_000_000_000L + kotlin.math.abs(fileAt - notice.receivedAt)
         }
         ?: continue
       stampImageNoticeSaved(context, notice, match)
@@ -1392,36 +1457,25 @@ internal object WhatsAppAudioPreserver {
     notice: NoticeImageMatch.Notice,
     media: PreservedAudio,
   ) {
-    val stamped = if (media.messageId.isNotBlank() && media.messageId != notice.id) {
-      // Mesmo ficheiro → outro cartão: clona a linha (não rouba o messageId).
-      val shared = media.copy(
-        id = hash("${media.id}|link|${notice.id}"),
-        sourceKey = "${media.sourceKey}|link|${notice.id}",
-        messageId = notice.id,
-        preservedAt = System.currentTimeMillis(),
-      )
-      if (!PreservedAudioStore.save(context, shared)) return
-      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(shared)
-      shared
-    } else {
-      val next = media.copy(
-        messageId = notice.id.ifBlank { media.messageId },
-        originalModifiedAt = if (notice.receivedAt > 0L) notice.receivedAt else media.originalModifiedAt,
-      )
-      val stored = PreservedAudioStore.find(context, next.id)
-      if (stored == null ||
-        stored.messageId != next.messageId ||
-        stored.originalModifiedAt != next.originalModifiedAt
-      ) {
-        if (stored != null) {
-          PreservedAudioStore.update(context, next)
-        } else if (PreservedAudioStore.save(context, next)) {
-          // novo
-        }
-        OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(next)
+    if (media.messageId.isNotBlank() && media.messageId != notice.id) return
+    val fileAt = realImageFileTime(media)
+    val next = media.copy(
+      messageId = notice.id.ifBlank { media.messageId },
+      fileModifiedAt = if (media.fileModifiedAt > 0L) media.fileModifiedAt else fileAt,
+    )
+    val stored = PreservedAudioStore.find(context, next.id)
+    if (stored == null ||
+      stored.messageId != next.messageId ||
+      stored.fileModifiedAt != next.fileModifiedAt
+    ) {
+      if (stored != null) {
+        PreservedAudioStore.update(context, next)
+      } else if (PreservedAudioStore.save(context, next)) {
+        // novo
       }
-      next
+      OtherSideNotificationCaptureModule.getInstance()?.emitAudioPreserved(next)
     }
+    val stamped = next
     val updated = OtherSideNotificationStore.updateAudioStatus(
       context,
       notice.id,
@@ -2419,6 +2473,7 @@ internal object WhatsAppAudioPreserver {
         preservedAt = System.currentTimeMillis(),
         kind = kind,
         thumbPath = thumbPath,
+        fileModifiedAt = if (kind == PreservedAudio.KIND_IMAGE) file.lastModified() else 0L,
       )
     } catch (error: Exception) {
       Log.e(TAG, "Não foi possível preservar a mídia", error)

@@ -47,6 +47,13 @@ internal object NoticeImageMatch {
     sameAccount: Boolean,
   ): Boolean = decideHit(hitMoment, noticeReceivedAt, sameAccount).accepts
 
+  /**
+   * Horário real do arquivo. `preservedAt` e um `originalModifiedAt` reescrito
+   * pelo carimbo não entram nesta conta.
+   */
+  fun realFileTime(fileModifiedAt: Long, originalModifiedAt: Long): Long =
+    if (fileModifiedAt > 0L) fileModifiedAt else originalModifiedAt
+
   fun needsLookup(audioStatus: String, imageNotice: Boolean, receivedAt: Long, now: Long): Boolean {
     if (!imageNotice || audioStatus == AudioAttachmentDiagnostics.SAVED) return false
     return now <= receivedAt + LATER_AFTER_MS + 24L * 60 * 60 * 1000

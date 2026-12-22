@@ -46,6 +46,8 @@ export type LinkMedia = {
   messageId?: string;
   /** Quando o OtherSide copiou o arquivo. Serve de fallback se `moment` estiver longe do aviso. */
   preservedAt?: number;
+  /** Horário real do arquivo. Foto usa este valor, não `preservedAt` nem horário reescrito. */
+  fileModifiedAt?: number;
   /** Caminho do arquivo original no WhatsApp (derivado de sourceKey), para regra accounts/1001. */
   sourcePath?: string;
 };
@@ -137,7 +139,33 @@ export function mediaKindOfMessage(message: string): LinkableKind | null {
 }
 
 /** Tipo para ligar e abrir: o texto do aviso, ou o anexo que o código nativo identificou. */
+const STICKER_WORDS =
+  /^(?:(?:enviou|sent)\s+)?(?:(?:um|uma|a|an|\d+)\s+)?(?:figurinhas?|stickers?)$/i;
+
+/** Aviso de figurinha. Não é foto e não abre JPEG. */
+export function isStickerNotice(message: string): boolean {
+  const body = bodyOf(message);
+  if (!body) return false;
+  return STICKER_WORDS.test(stripDecorations(body));
+}
+
+/** Horário real da foto. Sem `fileModifiedAt`, usa `moment`. */
+export function imageFileTime(media: Pick<LinkMedia, 'moment' | 'fileModifiedAt'>): number {
+  return media.fileModifiedAt && media.fileModifiedAt > 0 ? media.fileModifiedAt : media.moment;
+}
+
+function imageFileInWindow(fileAt: number, receivedAt: number): boolean {
+  const delta = fileAt - receivedAt;
+  return delta >= -MEDIA_BEFORE_MS && delta <= MEDIA_PRESERVE_AFTER_MS;
+}
+
+function imageFileKey(media: Pick<LinkMedia, 'fileName' | 'sizeBytes' | 'sourcePath'>): string {
+  const path = (media.sourcePath ?? '').split('|link|')[0];
+  return `${path}|${media.fileName}|${media.sizeBytes}`;
+}
+
 export function messageMediaKind(message: string, attachmentKind?: string): LinkableKind | null {
+  if (isStickerNotice(message)) return null;
   const fromText = mediaKindOfMessage(message);
   // O arquivo copiado manda quando o aviso usou o emoji de foto num vídeo de verdade.
   if (attachmentKind === 'video' && fromText !== 'audio' && fromText !== 'document') {
@@ -331,6 +359,14 @@ function pairCost(message: LinkMessage, media: LinkMedia, kind: LinkableKind, do
 
   if (!sameDayByName(media, message.receivedAt)) return null;
 
+  // Foto: só o horário real do arquivo. preservedAt e moment reescrito não entram.
+  if (kind === 'image') {
+    const fileAt = imageFileTime(media);
+    const delta = fileAt - message.receivedAt;
+    if (delta < -MEDIA_BEFORE_MS || delta > MEDIA_AFTER_MS) return null;
+    return { message, media: { ...media, moment: fileAt }, cost: delta >= 0 ? delta : -delta * 2, exact: false };
+  }
+
   let best: Pair | null = null;
   for (const moment of linkingMoments(media)) {
     const delta = moment - message.receivedAt;
@@ -365,18 +401,31 @@ export function linkMessagesToMedia(
     const message = messagesById.get(targetId);
     if (!message) continue;
     if (!mediaMatchesNotice(message, item)) continue;
+    if (item.kind === 'image') {
+      if (isStickerNotice(message.message)) continue;
+      if (!imageFileInWindow(imageFileTime(item), message.receivedAt)) continue;
+    }
     const list = directByMessage.get(targetId);
     if (list) list.push(item);
     else directByMessage.set(targetId, [item]);
   }
-  for (const [messageId, items] of directByMessage) {
+  const claimedFiles = new Set<string>();
+  const directEntries = [...directByMessage.entries()].sort((left, right) => {
+    const leftMsg = messagesById.get(left[0]);
+    const rightMsg = messagesById.get(right[0]);
+    return (leftMsg?.receivedAt ?? 0) - (rightMsg?.receivedAt ?? 0);
+  });
+  for (const [messageId, items] of directEntries) {
     const message = messagesById.get(messageId);
     if (!message) continue;
-    items.sort((a, b) => a.moment - b.moment || a.id.localeCompare(b.id));
-    const primary = items[0];
+    const available = items.filter((item) => item.kind !== 'image' || !claimedFiles.has(imageFileKey(item)));
+    if (available.length === 0) continue;
+    available.sort((a, b) => imageFileTime(a) - imageFileTime(b) || a.id.localeCompare(b.id));
+    const primary = available[0];
     chosen.set(message.id, { message, media: primary, cost: -Number.MAX_SAFE_INTEGER, exact: true });
-    for (const item of items) {
+    for (const item of available) {
       usedMedia.add(item.id);
+      if (item.kind === 'image') claimedFiles.add(imageFileKey(item));
       senderByMedia.set(item.id, senderOf(message, true));
     }
   }
@@ -384,12 +433,15 @@ export function linkMessagesToMedia(
   const byKind = new Map<string, LinkMedia[]>();
   for (const item of media) {
     if (usedMedia.has(item.id)) continue;
-    // Ordena pela chegada efetiva (mtime antigo + preservedAt recente não fica fora da janela).
-    const normalized: LinkMedia = {
-      ...item,
-      moment: arrivalMoment(item.moment, item.preservedAt ?? item.moment),
-      preservedAt: item.preservedAt ?? item.moment,
-    };
+    if (item.kind === 'image' && claimedFiles.has(imageFileKey(item))) continue;
+    // Foto fica no horário real. Áudio e documento ainda podem usar a cópia recente.
+    const normalized: LinkMedia = item.kind === 'image'
+      ? { ...item, moment: imageFileTime(item), fileModifiedAt: imageFileTime(item) }
+      : {
+          ...item,
+          moment: arrivalMoment(item.moment, item.preservedAt ?? item.moment),
+          preservedAt: item.preservedAt ?? item.moment,
+        };
     const list = byKind.get(normalized.kind);
     if (list) list.push(normalized);
     else byKind.set(normalized.kind, [normalized]);
@@ -416,8 +468,10 @@ export function linkMessagesToMedia(
   pairs.sort((a, b) => a.cost - b.cost || a.media.id.localeCompare(b.media.id));
   for (const pair of pairs) {
     if (chosen.has(pair.message.id) || usedMedia.has(pair.media.id)) continue;
+    if (pair.media.kind === 'image' && claimedFiles.has(imageFileKey(pair.media))) continue;
     chosen.set(pair.message.id, pair);
     usedMedia.add(pair.media.id);
+    if (pair.media.kind === 'image') claimedFiles.add(imageFileKey(pair.media));
   }
 
   keepChronologicalOrder(chosen);
@@ -576,6 +630,17 @@ export function mergeLinks(
   for (const [messageId, storedId] of Object.entries(stored.mediaByMessage)) {
     const mediaId = replacedBy.get(storedId) ?? storedId;
     if (mediaByMessage.has(messageId) || usedMedia.has(mediaId) || !mediaById.has(mediaId)) continue;
+    const message = messages.find((item) => item.id === messageId);
+    const media = mediaById.get(mediaId);
+    if (message && media?.kind === 'image') {
+      if (isStickerNotice(message.message)) continue;
+      if (!imageFileInWindow(imageFileTime(media), message.receivedAt)) continue;
+      const already = [...mediaByMessage.values()].some((id) => {
+        const other = mediaById.get(id);
+        return other?.kind === 'image' && imageFileKey(other) === imageFileKey(media);
+      });
+      if (already) continue;
+    }
     mediaByMessage.set(messageId, mediaId);
     usedMedia.add(mediaId);
   }
@@ -603,6 +668,7 @@ export function mergeLinks(
       origin: item.origin,
       ...(item.messageId ? { messageId: item.messageId } : {}),
       ...(item.preservedAt ? { preservedAt: item.preservedAt } : {}),
+      ...(item.fileModifiedAt ? { fileModifiedAt: item.fileModifiedAt } : {}),
       ...(item.sourcePath ? { sourcePath: item.sourcePath } : {}),
       sender: senderByMedia.get(item.id) ?? null,
     };

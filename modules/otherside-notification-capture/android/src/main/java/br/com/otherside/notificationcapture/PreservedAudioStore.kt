@@ -19,6 +19,8 @@ internal data class PreservedAudio(
   val kind: String = KIND_AUDIO,
   val thumbPath: String = "",
   val messageId: String = "",
+  /** Horário real do arquivo no disco. Não é reescrito pelo carimbo do aviso. */
+  val fileModifiedAt: Long = 0L,
 ) {
   fun toMap(): Map<String, Any> = mapOf(
     "id" to id,
@@ -34,6 +36,7 @@ internal data class PreservedAudio(
     "preservedAt" to preservedAt,
     "kind" to kind,
     "messageId" to messageId,
+    "fileModifiedAt" to fileModifiedAt,
   )
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -49,6 +52,7 @@ internal data class PreservedAudio(
     put("kind", kind)
     put("thumbPath", thumbPath)
     if (messageId.isNotEmpty()) put("messageId", messageId)
+    if (fileModifiedAt > 0L) put("fileModifiedAt", fileModifiedAt)
   }
 
   companion object {
@@ -73,6 +77,7 @@ internal data class PreservedAudio(
       kind = json.optString("kind", KIND_AUDIO),
       thumbPath = json.optString("thumbPath", ""),
       messageId = json.optString("messageId", ""),
+      fileModifiedAt = json.optLong("fileModifiedAt"),
     )
   }
 }

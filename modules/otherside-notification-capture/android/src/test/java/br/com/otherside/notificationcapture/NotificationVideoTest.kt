@@ -29,6 +29,9 @@ class NotificationVideoTest {
     assertFalse(NotificationVideo.isVideoNotice("vídeo omitido"))
     assertFalse(NotificationVideo.isVideoNotice("📷 Foto"))
     assertFalse(NotificationVideo.isVideoNotice("📷 Enviou 4 fotos"))
+    assertFalse(NotificationVideo.isImageNotice("💟 Enviou uma figurinha"))
+    assertTrue(NotificationVideo.isStickerNotice("💟 Enviou uma figurinha"))
+    assertTrue(NotificationVideo.isImageNotice("📷 Enviou uma foto"))
   }
 
   @Test
