@@ -17,7 +17,11 @@ internal object NotificationVideo {
   private val VIDEO_CAPTION = Regex("^v[ií]deo:\\s+\\S.*$", RegexOption.IGNORE_CASE)
   private val PHOTO_EMOJI = Regex("[\uD83D\uDCF7\uD83D\uDCF8]")
   private val PHOTO_LINE = Regex(
-    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?(?:fotos?|imagens?|photos?|images?|figurinhas?|stickers?)$",
+    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?(?:fotos?|imagens?|photos?|images?)$",
+    RegexOption.IGNORE_CASE,
+  )
+  private val STICKER_LINE = Regex(
+    "^(?:(?:enviou|sent)\\s+)?(?:(?:um|uma|a|an|\\d+)\\s+)?(?:figurinhas?|stickers?)$",
     RegexOption.IGNORE_CASE,
   )
   private val DOC_EMOJI = Regex("[\uD83D\uDCC4\uD83D\uDCCE]")
@@ -47,6 +51,21 @@ internal object NotificationVideo {
       .replace(Regex("\\s+"), " ")
       .trim()
     return plain.isNotEmpty() && PHOTO_LINE.matches(plain)
+  }
+
+  /** Figurinha não é foto: não classifica como imagem e não busca JPEG na pasta. */
+  fun isStickerNotice(text: String): Boolean {
+    val latest = text.lineSequence().lastOrNull()?.trim().orEmpty()
+    if (latest.isEmpty() || isVideoNotice(latest)) return false
+    val colon = latest.indexOf(": ")
+    val body = if (colon in 1..59) latest.substring(colon + 2).trim() else latest
+    if (body.isEmpty()) return false
+    val plain = body
+      .replace("\uFFFC", "")
+      .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+    return plain.isNotEmpty() && STICKER_LINE.matches(plain)
   }
 
   fun isDocumentNotice(text: String): Boolean {

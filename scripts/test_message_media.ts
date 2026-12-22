@@ -40,12 +40,13 @@ function media(id: string, fileName: string, kind: string, minutes: number, extr
     id,
     fileName,
     kind,
-    moment: BASE + minutes * MIN,
+    moment: extra.moment ?? BASE + minutes * MIN,
     sizeBytes: extra.sizeBytes ?? 1000,
     sourcePackage: extra.sourcePackage ?? 'com.whatsapp',
     origin: extra.origin ?? 'received',
     messageId: extra.messageId,
     preservedAt: extra.preservedAt,
+    fileModifiedAt: extra.fileModifiedAt,
     sourcePath: extra.sourcePath,
   };
 }
@@ -480,7 +481,7 @@ test('foto e áudio com messageId direto aparecem ligados no cartão mesmo sem e
   assert.equal(messageMediaKind(voice.message, voice.attachmentKind), 'audio');
 });
 
-test('Tauste: Enviou uma foto liga pelo preservedAt quando o mtime do arquivo é antigo', () => {
+test('Tauste: foto com mtime antigo não liga pelo preservedAt', () => {
   const first = message('tauste-1', '📷 Enviou uma foto', 0, {
     conversation: 'Tauste',
     sender: 'Tauste',
@@ -500,8 +501,8 @@ test('Tauste: Enviou uma foto liga pelo preservedAt quando o mtime do arquivo é
     preservedAt: BASE + 0.4 * MIN,
   });
   const links = linkMessagesToMedia([first, second], [photoA, photoB]);
-  assert.equal(links.mediaByMessage.get('tauste-1'), 'img-a');
-  assert.equal(links.mediaByMessage.get('tauste-2'), 'img-b');
+  assert.equal(links.mediaByMessage.has('tauste-1'), false);
+  assert.equal(links.mediaByMessage.has('tauste-2'), false);
 });
 
 test('áudio PTT e documento com mtime antigo ligam pelo horário da cópia', () => {
@@ -600,4 +601,138 @@ test('Business grupo: Enviou uma foto liga por horário quando a cópia não tem
   });
   const links = linkMessagesToMedia([card], [file]);
   assert.equal(links.mediaByMessage.get('grp-foto-2'), 'img-near');
+});
+
+test('diagnóstico 1222: figurinha 70e209acc7bc não abre IMG-20261221-WA0137.jpg', () => {
+  const noticeAt = new Date(2026, 11, 22, 12, 30, 6).getTime();
+  const card = message('70e209acc7bc', '💟 Enviou uma figurinha', 0, {
+    packageName: WHATSAPP_BUSINESS_PACKAGE,
+    conversation: 'JETFLIX',
+    sender: 'JETFLIX',
+    attachmentKind: 'image',
+    receivedAt: noticeAt,
+  });
+  const file = media('wa0137', 'IMG-20261221-WA0137.jpg', 'image', 0, {
+    sourcePackage: WHATSAPP_BUSINESS_PACKAGE,
+    messageId: '70e209acc7bc',
+    moment: noticeAt,
+    fileModifiedAt: noticeAt,
+    preservedAt: noticeAt,
+  });
+  assert.equal(messageMediaKind(card.message, card.attachmentKind), null);
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.has('70e209acc7bc'), false);
+});
+
+test('diagnóstico 1222: cartão 865d83015639 não fica com WA0024 das 10:42:39', () => {
+  const noticeAt = new Date(2026, 11, 22, 12, 13, 58).getTime();
+  const fileAt = new Date(2026, 11, 22, 10, 42, 39).getTime();
+  const card = message('865d83015639', '📷 https://407131796.x.yupoo.com/categories/3133788', 0, {
+    packageName: WHATSAPP_PACKAGE,
+    conversation: 'Gavea Ltda',
+    sender: 'Gavea Ltda',
+    attachmentKind: 'image',
+    receivedAt: noticeAt,
+  });
+  const file = media('wa0024', 'IMG-20261222-WA0024.jpg', 'image', 0, {
+    sourcePackage: WHATSAPP_PACKAGE,
+    messageId: '865d83015639',
+    sizeBytes: 1_600_000,
+    moment: noticeAt,
+    fileModifiedAt: fileAt,
+    preservedAt: noticeAt,
+    sourcePath: '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/Media/WhatsApp Images/IMG-20261222-WA0024.jpg',
+  });
+  const links = linkMessagesToMedia([card], [file]);
+  assert.equal(links.mediaByMessage.has('865d83015639'), false);
+  const merged = mergeLinks([card], [file], {
+    mediaByMessage: { '865d83015639': 'wa0024' },
+    media: {
+      wa0024: {
+        ...file,
+        sender: {
+          messageId: '865d83015639',
+          sender: 'Gavea Ltda',
+          conversation: 'Gavea Ltda',
+          packageName: WHATSAPP_PACKAGE,
+          receivedAt: noticeAt,
+          exact: true,
+        },
+      },
+    },
+  });
+  assert.equal(merged.mediaByMessage.has('865d83015639'), false);
+});
+
+test('diagnóstico 1222: WA0024 não fica em quatro cartões', () => {
+  const fileAt = new Date(2026, 11, 22, 10, 42, 39).getTime();
+  const path =
+    '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/Media/WhatsApp Images/IMG-20261222-WA0024.jpg';
+  const cards = [
+    message('865d83015639', '📷 https://407131796.x.yupoo.com/categories/3133788', 0, {
+      packageName: WHATSAPP_PACKAGE,
+      attachmentKind: 'image',
+      receivedAt: new Date(2026, 11, 22, 12, 13, 58).getTime(),
+    }),
+    message('36ccf7418992', '📷 Enviou 2 fotos', 0, {
+      packageName: WHATSAPP_BUSINESS_PACKAGE,
+      attachmentKind: 'image',
+      receivedAt: new Date(2026, 11, 22, 12, 46, 27).getTime(),
+    }),
+    message('8e1098952411', 'Você gosta de viajar? Você gosta de economizar?', 0, {
+      packageName: WHATSAPP_BUSINESS_PACKAGE,
+      attachmentKind: 'image',
+      receivedAt: new Date(2026, 11, 22, 13, 0, 4).getTime(),
+    }),
+    message('48c67ba7f362', 'Às 19h abrimos as assinaturas. 🚀', 0, {
+      packageName: WHATSAPP_BUSINESS_PACKAGE,
+      attachmentKind: 'image',
+      receivedAt: new Date(2026, 11, 22, 13, 1, 8).getTime(),
+    }),
+  ];
+  const files = cards.map((card, index) =>
+    media(`wa0024-${index}`, 'IMG-20261222-WA0024.jpg', 'image', 0, {
+      sourcePackage: WHATSAPP_PACKAGE,
+      messageId: card.id,
+      sizeBytes: 1_600_000,
+      moment: card.receivedAt,
+      fileModifiedAt: fileAt,
+      preservedAt: card.receivedAt,
+      sourcePath: path,
+    }),
+  );
+  const links = linkMessagesToMedia(cards, files);
+  const opened = cards.filter((card) => links.mediaByMessage.has(card.id));
+  assert.equal(opened.length, 0);
+});
+
+test('um JPEG na janela fica com um cartão só', () => {
+  const noticeAt = new Date(2026, 11, 22, 12, 13, 58).getTime();
+  const fileAt = new Date(2026, 11, 22, 12, 13, 59).getTime();
+  const path =
+    '/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/Media/WhatsApp Images/IMG-20261222-WA0038.jpg';
+  const first = message('cb5d6e37355b', '📷 Enviou 4 fotos', 0, {
+    packageName: WHATSAPP_BUSINESS_PACKAGE,
+    attachmentKind: 'image',
+    receivedAt: new Date(2026, 11, 22, 12, 13, 29).getTime(),
+  });
+  const second = message('42b3d49422fb', '📷 https://407131796.x.yupoo.com/categories/3133788', 0, {
+    packageName: WHATSAPP_PACKAGE,
+    attachmentKind: 'image',
+    receivedAt: new Date(2026, 11, 22, 12, 14, 4).getTime(),
+  });
+  const files = [first, second].map((card, index) =>
+    media(`wa0038-${index}`, 'IMG-20261222-WA0038.jpg', 'image', 0, {
+      sourcePackage: WHATSAPP_PACKAGE,
+      messageId: card.id,
+      sizeBytes: 68_200,
+      moment: noticeAt,
+      fileModifiedAt: fileAt,
+      preservedAt: card.receivedAt,
+      sourcePath: path,
+    }),
+  );
+  const links = linkMessagesToMedia([first, second], files);
+  const opened = [first, second].filter((card) => links.mediaByMessage.has(card.id));
+  assert.equal(opened.length, 1);
 });

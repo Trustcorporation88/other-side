@@ -44,6 +44,8 @@ export type PreservedAudio = {
   origin: 'received' | 'sent' | 'unknown';
   originalModifiedAt: number;
   preservedAt: number;
+  /** Horário real do arquivo no disco. O carimbo do aviso não reescreve este campo. */
+  fileModifiedAt?: number;
   kind: 'audio' | 'image' | 'document' | 'video';
   /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
   messageId?: string;
