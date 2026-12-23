@@ -93,6 +93,12 @@ internal object PreservedAudioStore {
   private val lock = Any()
 
   private var records: JSONArray? = null
+  /**
+   * Cópia pronta para leitura. A tela lê daqui sem esperar a trava, que fica ocupada
+   * enquanto o índice é gravado em disco.
+   */
+  @Volatile
+  private var snapshot: List<PreservedAudio>? = null
   private val fileKeys = HashSet<String>()
   private val sourceKeys = HashSet<String>()
   private val scopedNameSizeKeys = HashSet<String>()
@@ -164,6 +170,7 @@ internal object PreservedAudioStore {
   internal fun resetForTests(context: Context) {
     synchronized(lock) {
       records = null
+      snapshot = null
       fileKeys.clear()
       sourceKeys.clear()
       scopedNameSizeKeys.clear()
@@ -197,23 +204,16 @@ internal object PreservedAudioStore {
     fresh.filter { keptIds.contains(it.id) }
   }
 
-  fun getAll(context: Context): List<PreservedAudio> = synchronized(lock) {
-    val current = loaded(context)
-    buildList {
-      for (index in 0 until current.length()) {
-        current.optJSONObject(index)?.let { add(PreservedAudio.fromJson(it)) }
-      }
+  fun getAll(context: Context): List<PreservedAudio> {
+    snapshot?.let { return it }
+    return synchronized(lock) {
+      loaded(context)
+      snapshot.orEmpty()
     }
   }
 
-  fun find(context: Context, id: String): PreservedAudio? = synchronized(lock) {
-    val current = loaded(context)
-    for (index in 0 until current.length()) {
-      val record = current.optJSONObject(index) ?: continue
-      if (record.optString("id") == id) return PreservedAudio.fromJson(record)
-    }
-    null
-  }
+  fun find(context: Context, id: String): PreservedAudio? =
+    getAll(context).firstOrNull { it.id == id }
 
   /** Arquivo original na pasta do WhatsApp, se ainda existir inteiro. */
   fun originalFile(context: Context, id: String): File? {
@@ -302,8 +302,10 @@ internal object PreservedAudioStore {
     fileKeys.clear()
     sourceKeys.clear()
     scopedNameSizeKeys.clear()
+    val items = ArrayList<PreservedAudio>(updated.length())
     for (index in 0 until updated.length()) {
       val record = updated.optJSONObject(index) ?: continue
+      items.add(PreservedAudio.fromJson(record))
       val key = record.optString("sourceKey").orEmpty()
       if (key.isNotEmpty()) {
         sourceKeys.add(key)
@@ -322,6 +324,7 @@ internal object PreservedAudioStore {
         )
       }
     }
+    snapshot = items
   }
 
   private fun scopedNameSizeKey(
