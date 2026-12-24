@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { openNotificationSettings, type CapturedNotification } from '@otherside/notification-capture';
 import { LinkifiedText } from '@/components/LinkifiedText';
+import { useDriveConnected } from '@/hooks/useDriveConnected';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
 import {
@@ -23,6 +24,7 @@ import {
 } from '@/lib/messageMedia';
 import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
 import { formatNotificationTime } from '@/lib/notificationTime';
+import { captureStorageText, privacyText } from '@/lib/privacyText';
 import {
   normalizeWhatsAppPackage,
   presentWhatsAppAccounts,
@@ -155,6 +157,8 @@ function MessageSeparator() {
 export default function MessagesScreen() {
   const router = useRouter();
   const { mediaByMessage } = useMessageMedia();
+  const driveConnected = useDriveConnected();
+  const privacy = privacyText('messages', driveConnected);
   const [query, setQuery] = useState('');
   const [accountFilter, setAccountFilter] = useState<'all' | WhatsAppAccountId>('all');
   const { notifications, listenerEnabled, nativeAvailable, refresh } = useNotificationCapture();
@@ -238,7 +242,7 @@ export default function MessagesScreen() {
                 {!nativeAvailable
                   ? 'O Expo Go não incorpora o serviço nativo. O histórico será lido pelo build Android próprio.'
                   : listenerEnabled
-                    ? 'Os registros ficam somente neste aparelho e podem ser apagados pelos ajustes.'
+                    ? captureStorageText(driveConnected)
                     : 'A captura será local e começará somente depois da sua autorização explícita.'}
               </Text>
               {!listenerEnabled && (
@@ -323,10 +327,8 @@ export default function MessagesScreen() {
           <View style={styles.privacyNote}>
             <Text style={styles.privacyLock}>◆</Text>
             <View style={styles.privacyCopy}>
-              <Text style={styles.privacyTitle}>Somente neste aparelho</Text>
-              <Text style={styles.privacyDescription}>
-                O OtherSide não possui conta, sincronização ou acesso ao banco privado do WhatsApp.
-              </Text>
+              <Text style={styles.privacyTitle}>{privacy.title}</Text>
+              <Text style={styles.privacyDescription}>{privacy.description}</Text>
             </View>
           </View>
         }
