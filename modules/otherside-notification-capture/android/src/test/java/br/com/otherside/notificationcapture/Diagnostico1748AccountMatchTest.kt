@@ -14,8 +14,6 @@ class Diagnostico1748AccountMatchTest {
   // epoch ms de "2026-11-30 17:45:30.000 -0300" … (diagnóstico linhas 383–384, 186, 234)
   private val noticeDocAt = 1_796_071_530_000L
   private val fileDocAt = 1_796_071_531_146L
-  private val noticePhotoAt = 1_796_071_541_000L
-  private val filePhotoAt = 1_796_071_541_973L
 
   private val docPath =
     "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/accounts/1001/" +
@@ -74,37 +72,6 @@ class Diagnostico1748AccountMatchTest {
     )
     assertTrue(
       WhatsAppAudioPreserver.accountsCompatible("com.whatsapp", path = personalPrimaryDoc),
-    )
-  }
-
-  @Test
-  fun `1748 foto w4b Enviou uma foto liga IMG-WA0100 Sent no mesmo segundo`() {
-    // Aviso id=024d9b405613 at=17:45:41 pkg=w4b status=not_applicable
-    // Arquivo Sent/IMG-20261130-WA0100.jpg mtime=17:45:41.973 — seek só via imagens w4b antigas.
-    assertTrue(
-      WhatsAppAudioPreserver.accountsCompatible("com.whatsapp.w4b", path = photoPath),
-    )
-    assertTrue(
-      NoticeImageMatch.acceptsHit(
-        hitMoment = filePhotoAt,
-        noticeReceivedAt = noticePhotoAt,
-        sameAccount = WhatsAppAudioPreserver.accountsCompatible("com.whatsapp.w4b", path = photoPath),
-      ),
-    )
-    assertTrue(
-      WhatsAppAudioPreserver.imageOriginAllowedForNotice(
-        PreservedAudio.ORIGIN_SENT,
-        filePhotoAt,
-        noticePhotoAt,
-      ),
-    )
-    // Sent fora da janela curta continua bloqueado.
-    assertFalse(
-      WhatsAppAudioPreserver.imageOriginAllowedForNotice(
-        PreservedAudio.ORIGIN_SENT,
-        noticePhotoAt - NoticeImageMatch.BEFORE_MS - 1,
-        noticePhotoAt,
-      ),
     )
   }
 

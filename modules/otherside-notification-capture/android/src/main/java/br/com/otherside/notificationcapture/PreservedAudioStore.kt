@@ -21,6 +21,8 @@ internal data class PreservedAudio(
   val messageId: String = "",
   /** Horário real do arquivo no disco. Não é reescrito pelo carimbo do aviso. */
   val fileModifiedAt: Long = 0L,
+  /** O arquivo veio dentro do próprio aviso: a ligação é certa e nunca é recalculada. */
+  val exactLink: Boolean = false,
 ) {
   fun toMap(): Map<String, Any> = mapOf(
     "id" to id,
@@ -37,6 +39,7 @@ internal data class PreservedAudio(
     "kind" to kind,
     "messageId" to messageId,
     "fileModifiedAt" to fileModifiedAt,
+    "exactLink" to exactLink,
   )
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -53,6 +56,7 @@ internal data class PreservedAudio(
     put("thumbPath", thumbPath)
     if (messageId.isNotEmpty()) put("messageId", messageId)
     if (fileModifiedAt > 0L) put("fileModifiedAt", fileModifiedAt)
+    if (exactLink) put("exactLink", true)
   }
 
   companion object {
@@ -78,6 +82,7 @@ internal data class PreservedAudio(
       thumbPath = json.optString("thumbPath", ""),
       messageId = json.optString("messageId", ""),
       fileModifiedAt = json.optLong("fileModifiedAt"),
+      exactLink = json.optBoolean("exactLink", false),
     )
   }
 }
@@ -165,6 +170,40 @@ internal object PreservedAudioStore {
     all.sortByDescending(::momentOf)
     store(context, JSONArray(all))
     audio
+  }
+
+  /**
+   * Troca a mensagem de várias fotos numa gravação só e devolve as que mudaram.
+   * Uma foto que acabou de ganhar ligação certa pelo aviso não é mexida.
+   */
+  fun relink(context: Context, links: Map<String, String>): List<PreservedAudio> = synchronized(lock) {
+    val current = loaded(context)
+    val changed = ArrayList<PreservedAudio>()
+    for (index in 0 until current.length()) {
+      val record = current.optJSONObject(index) ?: continue
+      val next = links[record.optString("id")] ?: continue
+      if (record.optString("messageId") == next || record.optBoolean("exactLink", false)) continue
+      // O horário real fica guardado antes de perder a referência do vínculo antigo.
+      if (record.optLong("fileModifiedAt") <= 0L) {
+        val fileAt = WhatsAppAudioPreserver.realImageFileTime(PreservedAudio.fromJson(record))
+        if (fileAt > 0L) record.put("fileModifiedAt", fileAt)
+      }
+      record.put("messageId", next)
+      changed.add(PreservedAudio.fromJson(record))
+    }
+    if (changed.isNotEmpty()) store(context, current)
+    changed
+  }
+
+  /**
+   * Com o índice cheio, um arquivo mais antigo que todos os guardados seria copiado e descartado
+   * em seguida, de novo a cada varredura, atrasando a foto que acabou de chegar.
+   */
+  fun hasRoomFor(context: Context, kind: String, moment: Long): Boolean {
+    val limit = PreservedMediaCap.DEFAULT_LIMITS[kind] ?: return true
+    val sameKind = getAll(context).filter { it.kind == kind }
+    if (sameKind.size < limit) return true
+    return moment > sameKind.minOf { if (it.originalModifiedAt > 0L) it.originalModifiedAt else it.preservedAt }
   }
 
   internal fun resetForTests(context: Context) {

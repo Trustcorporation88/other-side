@@ -76,6 +76,7 @@ internal object CapturedMessageLog {
       attachmentKind = attachmentKind,
       systemProgress = preferred.systemProgress || other.systemProgress,
       outgoing = preferred.outgoing || other.outgoing,
+      seenAt = listOf(preferred.seenAt, other.seenAt).filter { it > 0L }.minOrNull() ?: 0L,
     )
   }
 

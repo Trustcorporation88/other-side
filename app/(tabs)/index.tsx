@@ -114,10 +114,14 @@ const MessageCard = memo(function MessageCard({ notification, linkedMediaId, onO
         </View>
       ) : actionKind === 'document' && notification.audioStatus !== 'saved' ? (
         <Text style={styles.mediaMissing}>{documentStatusLabel(notification.audioStatus)}</Text>
+      ) : actionKind === 'image' && !mediaId ? (
+        <Text style={styles.mediaMissing}>
+          O WhatsApp não informou qual foto é desta mensagem. Se ela já baixou, está na aba Fotos.
+        </Text>
       ) : actionKind && notification.audioStatus === 'saved' && !mediaId ? (
         <Text style={styles.mediaMissing}>
           Mídia preservada — abra na aba{' '}
-          {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
+          {actionKind === 'audio' ? 'Áudios' : 'Docs'}.
         </Text>
       ) : actionKind && notification.audioStatus !== 'saved' ? (
         <Text style={styles.mediaMissing}>
@@ -128,7 +132,7 @@ const MessageCard = memo(function MessageCard({ notification, linkedMediaId, onO
       ) : actionKind && !mediaId ? (
         <Text style={styles.mediaMissing}>
           Mídia preservada — abra na aba{' '}
-          {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
+          {actionKind === 'audio' ? 'Áudios' : 'Docs'}.
         </Text>
       ) : null}
       <Text style={styles.messageMeta}>
