@@ -13,8 +13,10 @@ import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useRouter } from 'expo-router';
 
 import { type PreservedAudio } from '@otherside/notification-capture';
+import { useDriveConnected } from '@/hooks/useDriveConnected';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { usePreservedMedia } from '@/hooks/usePreservedMedia';
+import { privacyText } from '@/lib/privacyText';
 
 const colors = {
   navy: '#071527',
@@ -33,6 +35,7 @@ export default function FotosScreen() {
   const { items, supported, hasAccess, nativeAvailable, requestAccess, refresh, clearAll } =
     usePreservedMedia('image');
   const { senderByMedia } = useMessageMedia();
+  const privacy = privacyText('photo', useDriveConnected());
 
   useFocusEffect(
     useCallback(() => {
@@ -202,11 +205,8 @@ export default function FotosScreen() {
         <View style={styles.privacyNote}>
           <Text style={styles.privacyLock}>◆</Text>
           <View style={styles.privacyCopy}>
-            <Text style={styles.privacyTitle}>Somente neste aparelho</Text>
-            <Text style={styles.privacyDescription}>
-              As cópias ficam no armazenamento privado do OtherSide. O envio ao Google Drive só
-              acontece se você conectar sua conta nos Ajustes.
-            </Text>
+            <Text style={styles.privacyTitle}>{privacy.title}</Text>
+            <Text style={styles.privacyDescription}>{privacy.description}</Text>
           </View>
         </View>
       </ScrollView>

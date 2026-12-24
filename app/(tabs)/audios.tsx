@@ -13,10 +13,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 
 import { type PreservedAudio } from '@otherside/notification-capture';
+import { useDriveConnected } from '@/hooks/useDriveConnected';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { usePreservedMedia } from '@/hooks/usePreservedMedia';
 import { senderLabel } from '@/lib/messageMedia';
 import { resolveMediaUri } from '@/lib/mediaResolver';
+import { privacyText } from '@/lib/privacyText';
 
 const colors = {
   navy: '#071527',
@@ -75,6 +77,7 @@ export default function AudiosScreen() {
     clearAll,
   } = usePreservedMedia('audio');
   const { senderByMedia } = useMessageMedia();
+  const privacy = privacyText('audio', useDriveConnected());
 
   useFocusEffect(
     useCallback(() => {
@@ -242,7 +245,7 @@ export default function AudiosScreen() {
             tone="blue"
             label="ACESSO AOS ARQUIVOS"
             title="Autorize o acesso a todos os arquivos."
-            description="O Android guarda os áudios do WhatsApp numa pasta protegida. Para copiá-los antes que sumam, o OtherSide precisa da permissão “Acesso a todos os arquivos”. Nada é enviado para fora do aparelho."
+            description="O Android guarda os áudios do WhatsApp numa pasta protegida. Para copiá-los antes que sumam, o OtherSide precisa da permissão “Acesso a todos os arquivos”. Nada é enviado para fora do aparelho sem você conectar um backup."
             actionLabel="Conceder acesso"
             onPress={requestAccess}
           />
@@ -333,11 +336,8 @@ export default function AudiosScreen() {
         <View style={styles.privacyNote}>
           <Text style={styles.privacyLock}>◆</Text>
           <View style={styles.privacyCopy}>
-            <Text style={styles.privacyTitle}>Somente neste aparelho</Text>
-            <Text style={styles.privacyDescription}>
-              As cópias ficam no armazenamento privado do OtherSide. O envio ao Google Drive só
-              acontece se você conectar sua conta nos Ajustes.
-            </Text>
+            <Text style={styles.privacyTitle}>{privacy.title}</Text>
+            <Text style={styles.privacyDescription}>{privacy.description}</Text>
           </View>
         </View>
       </ScrollView>

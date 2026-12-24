@@ -27,6 +27,7 @@ import {
   isDriveConnected,
   uploadLocalFile,
 } from '@/lib/googleDrive';
+import { backupBadgeText } from '@/lib/privacyText';
 
 const colors = {
   navy: '#071527',
@@ -116,7 +117,7 @@ export default function SettingsScreen() {
           </Text>
           <View style={styles.localOnlyRow}>
             <View style={styles.localOnlyDot} />
-            <Text style={styles.localOnlyText}>Somente neste aparelho</Text>
+            <Text style={styles.localOnlyText}>{backupBadgeText(drive.connected)}</Text>
           </View>
         </View>
 
