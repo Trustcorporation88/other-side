@@ -10,6 +10,7 @@ import {
   type CapturedNotification,
 } from '@otherside/notification-capture';
 import { newestFirst } from '@/lib/messageOrder';
+import { createRefreshQueue } from '@/lib/refreshQueue';
 
 export function useNotificationCapture() {
   const [notifications, setNotifications] = useState<CapturedNotification[]>([]);
@@ -29,13 +30,15 @@ export function useNotificationCapture() {
 
   useEffect(() => {
     refresh();
-    const eventSubscription = addNotificationListener(refresh);
+    const queue = createRefreshQueue(refresh);
+    const eventSubscription = addNotificationListener(queue.request);
     const restoredSubscription = addNotificationsRestoredListener(refresh);
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') refresh();
     });
 
     return () => {
+      queue.cancel();
       eventSubscription.remove();
       restoredSubscription.remove();
       appStateSubscription.remove();

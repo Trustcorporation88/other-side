@@ -18,6 +18,7 @@ import {
   type MediaSender,
   type StoredLinks,
 } from '@/lib/messageMedia';
+import { createRefreshQueue } from '@/lib/refreshQueue';
 import { isWhatsAppProgressNotice } from '@/lib/whatsappProgress';
 
 const LINKS_FILE = 'message-media-links.json';
@@ -49,7 +50,6 @@ const EMPTY: MessageMediaSnapshot = {
 let snapshot = EMPTY;
 let lastSaved = '';
 let storedCache: StoredLinks | null = null;
-let refreshQueued = false;
 const listeners = new Set<() => void>();
 let teardown: (() => void) | null = null;
 
@@ -156,17 +156,16 @@ function recompute(): void {
 
 /** Junta vários avisos seguidos (mensagem + arquivo) num só recálculo. */
 export function refreshMessageMedia(): void {
-  if (refreshQueued) return;
-  refreshQueued = true;
-  setTimeout(() => {
-    refreshQueued = false;
-    try {
-      recompute();
-    } catch {
-      // a ligação é um extra: nunca derruba a tela
-    }
-  }, 250);
+  refreshQueue.request();
 }
+
+const refreshQueue = createRefreshQueue(() => {
+  try {
+    recompute();
+  } catch {
+    // a ligação é um extra: nunca derruba a tela
+  }
+});
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);

@@ -4,11 +4,19 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import java.util.concurrent.Executors
 
 class OtherSideNotificationCaptureService : NotificationListenerService() {
   companion object {
     private const val TAG = "OtherSideCapture"
     private val ALLOWED_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
+    /**
+     * O Android entrega os avisos na thread principal. Copiar anexo e gravar o histórico ali
+     * congelava a abertura do app. Uma thread só mantém a ordem de chegada.
+     */
+    private val captureWorker = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "otherside-notice-worker").apply { isDaemon = true }
+    }
   }
 
   override fun onCreate() {
@@ -23,13 +31,13 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
-    capture(sbn)
+    captureWorker.execute { capture(sbn) }
   }
 
   override fun onNotificationRemoved(sbn: StatusBarNotification) {
     // Apagar no WhatsApp atualiza ou tira a notificação. A cópia local não sai;
     // se este aviso ainda trouxer o texto, ele fica. "Mensagem apagada" não o substitui.
-    capture(sbn)
+    captureWorker.execute { capture(sbn) }
   }
 
   override fun onListenerDisconnected() {

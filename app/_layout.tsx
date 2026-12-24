@@ -1,6 +1,6 @@
 import { DarkTheme, Stack, ThemeProvider, type ErrorBoundaryProps } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import 'react-native-reanimated';
@@ -49,8 +49,9 @@ export const unstable_settings = {
 };
 
 export default function RootLayout() {
-  useEffect(() => {
-    SplashScreen.hideAsync();
+  // Antes dos efeitos das telas: a leitura do histórico não pode segurar a tela de abertura.
+  useLayoutEffect(() => {
+    void SplashScreen.hideAsync();
   }, []);
 
   return <RootLayoutNav />;
@@ -68,7 +69,6 @@ function RootLayoutNav() {
             headerTintColor: '#F4F7FB',
           }}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
           <Stack.Screen name="media/[id]" options={{ title: 'Mídia' }} />
         </Stack>
       </ThemeProvider>

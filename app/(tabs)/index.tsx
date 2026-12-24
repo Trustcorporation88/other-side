@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import {
   Alert,
+  FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -12,7 +12,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { openNotificationSettings } from '@otherside/notification-capture';
+import { openNotificationSettings, type CapturedNotification } from '@otherside/notification-capture';
 import { LinkifiedText } from '@/components/LinkifiedText';
 import { useMessageMedia } from '@/hooks/useMessageMedia';
 import { useNotificationCapture } from '@/hooks/useNotificationCapture';
@@ -67,6 +67,91 @@ function documentStatusLabel(status: string): string {
   return 'Documento ainda não encontrado no aparelho. Confira a aba Docs e, em Ajustes, a permissão de todos os arquivos.';
 }
 
+type MessageCardProps = {
+  notification: CapturedNotification;
+  linkedMediaId: string | undefined;
+  onOpenMedia: (id: string) => void;
+};
+
+const MessageCard = memo(function MessageCard({ notification, linkedMediaId, onOpenMedia }: MessageCardProps) {
+  const mediaKind = messageMediaKind(notification.message, notification.attachmentKind);
+  const actionKind =
+    mediaKind && mediaKind !== 'video' ? mediaKind : null;
+  const mediaId = actionKind ? linkedMediaId : undefined;
+  const audioStatusLabel =
+    mediaId || !actionKind ? null : getAudioStatusLabel(notification.audioStatus);
+  const body = (
+    <>
+      <View style={styles.messageHeader}>
+        <View style={styles.messageCopy}>
+          <Text style={styles.messageConversation}>{notification.conversation}</Text>
+          <Text style={styles.messageSender}>{notification.sender}</Text>
+        </View>
+        <Text style={styles.messageTime}>{formatNotificationTime(notification.receivedAt)}</Text>
+      </View>
+      <LinkifiedText
+        text={displayNotificationMessage(notification.message)}
+        style={styles.messageBody}
+      />
+      {notification.deleted ? (
+        <Text style={styles.deletedLabel}>
+          {notification.textPreserved === false
+            ? 'O WhatsApp só avisou que foi apagada. O texto original não veio na notificação.'
+            : 'Apagada no WhatsApp. O texto guardado continua aqui.'}
+        </Text>
+      ) : null}
+      {audioStatusLabel ? (
+        <Text style={styles.audioDiagnostic}>{audioStatusLabel}</Text>
+      ) : null}
+      {actionKind && mediaId ? (
+        <View style={styles.mediaAction}>
+          <Text style={styles.mediaActionText}>
+            {MEDIA_ACTIONS[actionKind].glyph}  {MEDIA_ACTIONS[actionKind].label}
+          </Text>
+          <Text style={styles.mediaActionArrow}>›</Text>
+        </View>
+      ) : actionKind === 'document' && notification.audioStatus !== 'saved' ? (
+        <Text style={styles.mediaMissing}>{documentStatusLabel(notification.audioStatus)}</Text>
+      ) : actionKind && notification.audioStatus === 'saved' && !mediaId ? (
+        <Text style={styles.mediaMissing}>
+          Mídia preservada — abra na aba{' '}
+          {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
+        </Text>
+      ) : actionKind && notification.audioStatus !== 'saved' ? (
+        <Text style={styles.mediaMissing}>
+          {notification.attachmentKind && notification.attachmentKind !== 'video'
+            ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos / Docs e, em Ajustes, as permissões de arquivos e de fotos.'
+            : 'Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).'}
+        </Text>
+      ) : actionKind && !mediaId ? (
+        <Text style={styles.mediaMissing}>
+          Mídia preservada — abra na aba{' '}
+          {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
+        </Text>
+      ) : null}
+      <Text style={styles.messageMeta}>
+        {whatsappAccountLabel(notification.packageName).toUpperCase()} · PRESERVADA NO APARELHO
+      </Text>
+    </>
+  );
+  return (
+    <Pressable
+      accessibilityRole={mediaId ? 'button' : undefined}
+      accessibilityLabel={mediaId && actionKind ? MEDIA_ACTIONS[actionKind].label : undefined}
+      disabled={!mediaId}
+      onPress={() => {
+        if (mediaId) onOpenMedia(mediaId);
+      }}
+      style={({ pressed }) => [styles.messageCard, pressed && styles.pressed]}>
+      {body}
+    </Pressable>
+  );
+});
+
+function MessageSeparator() {
+  return <View style={styles.messageSeparator} />;
+}
+
 export default function MessagesScreen() {
   const router = useRouter();
   const { mediaByMessage } = useMessageMedia();
@@ -84,6 +169,13 @@ export default function MessagesScreen() {
     return searchableText.includes(query.trim().toLowerCase());
   });
 
+  const openMedia = useCallback(
+    (id: string) => {
+      router.push({ pathname: '/media/[id]', params: { id } });
+    },
+    [router],
+  );
+
   function explainNativeAccess() {
     if (!nativeAvailable) {
       Alert.alert(
@@ -100,101 +192,118 @@ export default function MessagesScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.eyebrow}>OTHERSIDE</Text>
-            <Text style={styles.title}>Mensagens</Text>
-          </View>
-          <View style={styles.brandMark}>
-            <View style={styles.markLineShort} />
-            <View style={styles.markLineLong} />
-          </View>
-        </View>
+      {/* Lista virtualizada: montar os 400 cartões de uma vez congelava a tela ao abrir. */}
+      <FlatList
+        data={filteredNotifications}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item }) => (
+          <MessageCard
+            notification={item}
+            linkedMediaId={mediaByMessage.get(item.id)}
+            onOpenMedia={openMedia}
+          />
+        )}
+        ItemSeparatorComponent={MessageSeparator}
+        initialNumToRender={8}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        ListHeaderComponent={
+          <>
+            <View style={styles.header}>
+              <View>
+                <Text style={styles.eyebrow}>OTHERSIDE</Text>
+                <Text style={styles.title}>Mensagens</Text>
+              </View>
+              <View style={styles.brandMark}>
+                <View style={styles.markLineShort} />
+                <View style={styles.markLineLong} />
+              </View>
+            </View>
 
-        <View style={styles.statusPanel}>
-          <View style={styles.statusRow}>
-            <View style={[styles.statusDot, listenerEnabled && styles.statusDotActive]} />
-            <Text style={[styles.statusLabel, listenerEnabled && styles.activeLabel]}>
-              {!nativeAvailable ? 'APK ANDROID NECESSÁRIO' : listenerEnabled ? 'CAPTURA ATIVA' : 'CAPTURA INATIVA'}
-            </Text>
-          </View>
-          <Text style={styles.statusTitle}>
-            {!nativeAvailable
-              ? 'A captura será ativada no APK do aparelho.'
-              : listenerEnabled
-                ? 'O OtherSide está preservando novas notificações.'
-                : 'O Android ainda não autorizou o acesso.'}
-          </Text>
-          <Text style={styles.statusDescription}>
-            {!nativeAvailable
-              ? 'O Expo Go não incorpora o serviço nativo. O histórico será lido pelo build Android próprio.'
-              : listenerEnabled
-                ? 'Os registros ficam somente neste aparelho e podem ser apagados pelos ajustes.'
-                : 'A captura será local e começará somente depois da sua autorização explícita.'}
-          </Text>
-          {!listenerEnabled && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={explainNativeAccess}
-              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
-              <Text style={styles.primaryButtonText}>
-                {nativeAvailable ? 'Configurar acesso' : 'Como instalar o APK'}
+            <View style={styles.statusPanel}>
+              <View style={styles.statusRow}>
+                <View style={[styles.statusDot, listenerEnabled && styles.statusDotActive]} />
+                <Text style={[styles.statusLabel, listenerEnabled && styles.activeLabel]}>
+                  {!nativeAvailable ? 'APK ANDROID NECESSÁRIO' : listenerEnabled ? 'CAPTURA ATIVA' : 'CAPTURA INATIVA'}
+                </Text>
+              </View>
+              <Text style={styles.statusTitle}>
+                {!nativeAvailable
+                  ? 'A captura será ativada no APK do aparelho.'
+                  : listenerEnabled
+                    ? 'O OtherSide está preservando novas notificações.'
+                    : 'O Android ainda não autorizou o acesso.'}
               </Text>
-              <Text style={styles.primaryButtonArrow}>↗</Text>
-            </Pressable>
-          )}
-        </View>
-
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionEyebrow}>HISTÓRICO LOCAL · ATÉ 200 POR CONTA</Text>
-          <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionTitle}>Mensagens preservadas</Text>
-            <Text style={styles.count}>{filteredNotifications.length}</Text>
-          </View>
-        </View>
-
-        {accounts.length > 1 && (
-          <View style={styles.accountRow}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setAccountFilter('all')}
-              style={[styles.accountChip, effectiveFilter === 'all' && styles.accountChipActive]}>
-              <Text style={[styles.accountChipText, effectiveFilter === 'all' && styles.accountChipTextActive]}>
-                Todas
+              <Text style={styles.statusDescription}>
+                {!nativeAvailable
+                  ? 'O Expo Go não incorpora o serviço nativo. O histórico será lido pelo build Android próprio.'
+                  : listenerEnabled
+                    ? 'Os registros ficam somente neste aparelho e podem ser apagados pelos ajustes.'
+                    : 'A captura será local e começará somente depois da sua autorização explícita.'}
               </Text>
-            </Pressable>
-            {accounts.map((account) => {
-              const selected = effectiveFilter === account;
-              return (
+              {!listenerEnabled && (
                 <Pressable
-                  key={account}
                   accessibilityRole="button"
-                  onPress={() => setAccountFilter(account)}
-                  style={[styles.accountChip, selected && styles.accountChipActive]}>
-                  <Text style={[styles.accountChipText, selected && styles.accountChipTextActive]}>
-                    {whatsappAccountLabel(account)}
+                  onPress={explainNativeAccess}
+                  style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+                  <Text style={styles.primaryButtonText}>
+                    {nativeAvailable ? 'Configurar acesso' : 'Como instalar o APK'}
+                  </Text>
+                  <Text style={styles.primaryButtonArrow}>↗</Text>
+                </Pressable>
+              )}
+            </View>
+
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionEyebrow}>HISTÓRICO LOCAL · ATÉ 200 POR CONTA</Text>
+              <View style={styles.sectionTitleRow}>
+                <Text style={styles.sectionTitle}>Mensagens preservadas</Text>
+                <Text style={styles.count}>{filteredNotifications.length}</Text>
+              </View>
+            </View>
+
+            {accounts.length > 1 && (
+              <View style={styles.accountRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setAccountFilter('all')}
+                  style={[styles.accountChip, effectiveFilter === 'all' && styles.accountChipActive]}>
+                  <Text style={[styles.accountChipText, effectiveFilter === 'all' && styles.accountChipTextActive]}>
+                    Todas
                   </Text>
                 </Pressable>
-              );
-            })}
-          </View>
-        )}
+                {accounts.map((account) => {
+                  const selected = effectiveFilter === account;
+                  return (
+                    <Pressable
+                      key={account}
+                      accessibilityRole="button"
+                      onPress={() => setAccountFilter(account)}
+                      style={[styles.accountChip, selected && styles.accountChipActive]}>
+                      <Text style={[styles.accountChipText, selected && styles.accountChipTextActive]}>
+                        {whatsappAccountLabel(account)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
 
-        <View style={styles.searchBox}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Buscar mensagens"
-            placeholderTextColor={colors.muted}
-            style={styles.searchInput}
-            returnKeyType="search"
-            accessibilityLabel="Buscar mensagens"
-          />
-        </View>
-
-        {filteredNotifications.length === 0 ? (
+            <View style={styles.searchBox}>
+              <Text style={styles.searchIcon}>⌕</Text>
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Buscar mensagens"
+                placeholderTextColor={colors.muted}
+                style={styles.searchInput}
+                returnKeyType="search"
+                accessibilityLabel="Buscar mensagens"
+              />
+            </View>
+          </>
+        }
+        ListEmptyComponent={
           <View style={styles.emptyState}>
             <View style={styles.emptyIcon}>
               <View style={styles.emptyIconLine} />
@@ -209,99 +318,19 @@ export default function MessagesScreen() {
                 : 'Quando uma notificação autorizada chegar, o texto fica aqui. Com o Drive conectado, o backup de mensagens volta sozinho, até 200 por conta.'}
             </Text>
           </View>
-        ) : (
-          <View style={styles.messageList}>
-            {filteredNotifications.map((notification) => {
-              const mediaKind = messageMediaKind(notification.message, notification.attachmentKind);
-              const actionKind =
-                mediaKind && mediaKind !== 'video' ? mediaKind : null;
-              const mediaId = actionKind ? mediaByMessage.get(notification.id) : undefined;
-              const audioStatusLabel =
-                mediaId || !actionKind ? null : getAudioStatusLabel(notification.audioStatus);
-              const openMedia = (id: string) => {
-                router.push({ pathname: '/media/[id]', params: { id } });
-              };
-              const body = (
-                <>
-                  <View style={styles.messageHeader}>
-                    <View style={styles.messageCopy}>
-                      <Text style={styles.messageConversation}>{notification.conversation}</Text>
-                      <Text style={styles.messageSender}>{notification.sender}</Text>
-                    </View>
-                    <Text style={styles.messageTime}>{formatNotificationTime(notification.receivedAt)}</Text>
-                  </View>
-                  <LinkifiedText
-                    text={displayNotificationMessage(notification.message)}
-                    style={styles.messageBody}
-                  />
-                  {notification.deleted ? (
-                    <Text style={styles.deletedLabel}>
-                      {notification.textPreserved === false
-                        ? 'O WhatsApp só avisou que foi apagada. O texto original não veio na notificação.'
-                        : 'Apagada no WhatsApp. O texto guardado continua aqui.'}
-                    </Text>
-                  ) : null}
-                  {audioStatusLabel ? (
-                    <Text style={styles.audioDiagnostic}>{audioStatusLabel}</Text>
-                  ) : null}
-                  {actionKind && mediaId ? (
-                    <View style={styles.mediaAction}>
-                      <Text style={styles.mediaActionText}>
-                        {MEDIA_ACTIONS[actionKind].glyph}  {MEDIA_ACTIONS[actionKind].label}
-                      </Text>
-                      <Text style={styles.mediaActionArrow}>›</Text>
-                    </View>
-                  ) : actionKind === 'document' && notification.audioStatus !== 'saved' ? (
-                    <Text style={styles.mediaMissing}>{documentStatusLabel(notification.audioStatus)}</Text>
-                  ) : actionKind && notification.audioStatus === 'saved' && !mediaId ? (
-                    <Text style={styles.mediaMissing}>
-                      Mídia preservada — abra na aba{' '}
-                      {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
-                    </Text>
-                  ) : actionKind && notification.audioStatus !== 'saved' ? (
-                    <Text style={styles.mediaMissing}>
-                      {notification.attachmentKind && notification.attachmentKind !== 'video'
-                        ? 'Arquivo ainda não ligado a esta mensagem. Confira Áudios / Fotos / Docs e, em Ajustes, as permissões de arquivos e de fotos.'
-                        : 'Arquivo ainda não encontrado no aparelho (o WhatsApp pode não ter baixado).'}
-                    </Text>
-                  ) : actionKind && !mediaId ? (
-                    <Text style={styles.mediaMissing}>
-                      Mídia preservada — abra na aba{' '}
-                      {actionKind === 'audio' ? 'Áudios' : actionKind === 'document' ? 'Docs' : 'Fotos'}.
-                    </Text>
-                  ) : null}
-                  <Text style={styles.messageMeta}>
-                    {whatsappAccountLabel(notification.packageName).toUpperCase()} · PRESERVADA NO APARELHO
-                  </Text>
-                </>
-              );
-              return (
-                <Pressable
-                  key={notification.id}
-                  accessibilityRole={mediaId ? 'button' : undefined}
-                  accessibilityLabel={mediaId && actionKind ? MEDIA_ACTIONS[actionKind].label : undefined}
-                  disabled={!mediaId}
-                  onPress={() => {
-                    if (mediaId) openMedia(mediaId);
-                  }}
-                  style={({ pressed }) => [styles.messageCard, pressed && styles.pressed]}>
-                  {body}
-                </Pressable>
-              );
-            })}
+        }
+        ListFooterComponent={
+          <View style={styles.privacyNote}>
+            <Text style={styles.privacyLock}>◆</Text>
+            <View style={styles.privacyCopy}>
+              <Text style={styles.privacyTitle}>Somente neste aparelho</Text>
+              <Text style={styles.privacyDescription}>
+                O OtherSide não possui conta, sincronização ou acesso ao banco privado do WhatsApp.
+              </Text>
+            </View>
           </View>
-        )}
-
-        <View style={styles.privacyNote}>
-          <Text style={styles.privacyLock}>◆</Text>
-          <View style={styles.privacyCopy}>
-            <Text style={styles.privacyTitle}>Somente neste aparelho</Text>
-            <Text style={styles.privacyDescription}>
-              O OtherSide não possui conta, sincronização ou acesso ao banco privado do WhatsApp.
-            </Text>
-          </View>
-        </View>
-      </ScrollView>
+        }
+      />
     </SafeAreaView>
   );
 }
@@ -552,8 +581,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 13,
   },
-  messageList: {
-    gap: 12,
+  messageSeparator: {
+    height: 12,
   },
   messageCard: {
     backgroundColor: colors.navySoft,

@@ -85,6 +85,15 @@ internal object OtherSideNotificationStore {
   private const val MIGRATION_UNREAD_SUFFIX_KEY = "migration_unread_suffix_v1"
   private val lock = Any()
 
+  private class Snapshot(val raw: String, val records: List<CapturedNotification>)
+
+  /**
+   * Última leitura já tratada, válida enquanto o texto gravado for o mesmo. Reler, normalizar e
+   * comparar o histórico inteiro a cada consulta prendia a trava e a tela na abertura do app.
+   */
+  @Volatile
+  private var snapshot: Snapshot? = null
+
   fun save(context: Context, notification: CapturedNotification): Boolean {
     val before = readJson(context).toString()
     val changed = saveIncoming(context, listOf(IncomingCapture(notification, matchDeletionByTime = false)))
@@ -113,7 +122,13 @@ internal object OtherSideNotificationStore {
     incorporated.changed.filter { it.id in keptIds }
   }
 
-  fun getAll(context: Context): List<CapturedNotification> = synchronized(lock) {
+  fun getAll(context: Context): List<CapturedNotification> =
+    cached(context) ?: synchronized(lock) { cached(context) ?: load(context) }
+
+  private fun cached(context: Context): List<CapturedNotification>? =
+    snapshot?.takeIf { it.raw == readRaw(context) }?.records
+
+  private fun load(context: Context): List<CapturedNotification> {
     val original = readJson(context)
     val records = newestFirst(deduplicate(context, maintainStored(context, original)))
     if (records.length() != original.length() ||
@@ -121,11 +136,13 @@ internal object OtherSideNotificationStore {
     ) {
       writeJson(context, records)
     }
-    buildList {
+    val items = buildList {
       for (index in 0 until records.length()) {
         records.optJSONObject(index)?.let { add(CapturedNotification.fromJson(it)) }
       }
     }
+    snapshot = Snapshot(readRaw(context), items)
+    return items
   }
 
   /** Mais novo primeiro, pelo horário do aviso. A ordem em que entrou na lista não conta. */
@@ -187,10 +204,12 @@ internal object OtherSideNotificationStore {
     Context.MODE_PRIVATE,
   )
 
+  private fun readRaw(context: Context): String =
+    preferences(context).getString(RECORDS_KEY, "[]") ?: "[]"
+
   private fun readJson(context: Context): JSONArray {
-    val raw = preferences(context).getString(RECORDS_KEY, "[]") ?: "[]"
     return try {
-      JSONArray(raw)
+      JSONArray(readRaw(context))
     } catch (_: Exception) {
       JSONArray()
     }

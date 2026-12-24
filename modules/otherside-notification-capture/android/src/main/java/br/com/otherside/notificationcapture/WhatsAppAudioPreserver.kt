@@ -136,7 +136,10 @@ internal object WhatsAppAudioPreserver {
     "WhatsApp Business/Media/WhatsApp Video",
   )
 
+  /** Só para o estado em memória abaixo. Nunca segure esta trava lendo disco: [start] roda na abertura do app. */
   private val lock = Any()
+  /** Registro dos observadores. Percorre as pastas do WhatsApp e pode demorar segundos. */
+  private val observerLock = Any()
   private val pendingNoticeVideos = ArrayList<NoticeVideoMatch.Notice>()
   private val pendingNoticeDocuments = ArrayList<NoticeDocumentMatch.Notice>()
   private val pendingNoticeImages = ArrayList<NoticeImageMatch.Notice>()
@@ -249,7 +252,7 @@ internal object WhatsAppAudioPreserver {
     }
   }
 
-  private fun ensureObservers(appContext: Context): List<File> = synchronized(lock) {
+  private fun ensureObservers(appContext: Context): List<File> = synchronized(observerLock) {
     val roots = existingRoots()
     roots.forEach { root ->
       if (!observedPaths.add(root.absolutePath)) return@forEach
@@ -260,7 +263,7 @@ internal object WhatsAppAudioPreserver {
     roots
   }
 
-  fun stop() = synchronized(lock) {
+  fun stop() = synchronized(observerLock) {
     observers.forEach { it.stop() }
     observers.clear()
     observedPaths.clear()
@@ -1242,8 +1245,10 @@ internal object WhatsAppAudioPreserver {
       if (linked) continue
       // Força uma cópia rápida das pastas de imagem próximas ao horário do aviso
       // (também para SAVED sem messageId — Diagnóstico 1.0.30).
+      val before = PreservedAudioStore.getAll(context)
       copyRecentImagesNear(context, notice)
-      stampPendingImagesFromIndex(context)
+      // O índice troca de lista a cada mudança. Sem foto nova, religar tudo de novo daria o mesmo resultado.
+      if (PreservedAudioStore.getAll(context) !== before) stampPendingImagesFromIndex(context)
     }
   }
 
@@ -2756,8 +2761,8 @@ internal object WhatsAppAudioPreserver {
     synchronized(lock) {
       pendingDocs = pendingNoticeDocuments.size
       pendingImages = pendingNoticeImages.size
-      observed = observedPaths.size
     }
+    synchronized(observerLock) { observed = observedPaths.size }
     return "allFiles=${isSupported()} observedRoots=$observed " +
       "pendingDocuments=$pendingDocs pendingImages=$pendingImages " +
       "scanQueued=${scanQueued.get()} documentSeekQueued=${documentSeekQueued.get()} " +

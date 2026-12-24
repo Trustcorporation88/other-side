@@ -94,7 +94,7 @@ O APK 1.0.3 incluiu um diagnóstico local e transitório de anexos de áudio nas
 
 ## Preservação de áudio
 
-Como a notificação não entrega o arquivo, o OtherSide preserva as notas de voz observando a pasta de mídia do WhatsApp no disco e copiando o arquivo para o armazenamento privado do app assim que ele chega — antes que o WhatsApp o apague. Nenhum áudio sai do aparelho.
+Como a notificação não entrega o arquivo, o OtherSide preserva as notas de voz observando a pasta de mídia do WhatsApp no disco e copiando o arquivo para o armazenamento privado do app assim que ele chega — antes que o WhatsApp o apague. Sem o Google Drive conectado, nenhum áudio sai do aparelho. Com o Drive conectado, os áudios sobem para a conta da própria pessoa.
 
 - `WhatsAppAudioPreserver` observa `Android/media/com.whatsapp/.../WhatsApp Voice Notes` (e `WhatsApp Audio`, além das variantes do WhatsApp Business e dos caminhos legados) com um `FileObserver` recursivo. A cada retorno do app ao primeiro plano também é feita uma varredura de recuperação dos arquivos recentes, pois o inotify pode perder eventos em alguns aparelhos.
 - A aba **Áudios** lista as cópias preservadas e reproduz cada uma com `expo-audio`.
@@ -106,6 +106,6 @@ Esta variante usa a chave de teste gerada pelo Expo. Não é uma assinatura de p
 
 ```bash
 python3 -m unittest discover -s scripts -p 'test_*.py' -v
-node --experimental-strip-types --test scripts/test_upload_identity.ts scripts/test_recent_documents.ts scripts/test_media_date.ts scripts/test_whatsapp_account.ts
+node --experimental-strip-types --test scripts/test_*.ts
 python3 scripts/verify_standalone_apk.py /caminho/app-release.apk
 ```

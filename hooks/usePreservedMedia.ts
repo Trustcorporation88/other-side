@@ -12,6 +12,7 @@ import {
   startAudioPreservation,
   type PreservedAudio,
 } from '@otherside/notification-capture';
+import { createRefreshQueue } from '@/lib/refreshQueue';
 
 type MediaKind = 'audio' | 'image' | 'video';
 
@@ -57,7 +58,8 @@ export function usePreservedMedia(kind: MediaKind | readonly MediaKind[]) {
     if (isNativeAvailable) startAudioPreservation();
     refresh();
 
-    const mediaSubscription = addAudioPreservedListener(refresh);
+    const queue = createRefreshQueue(refresh);
+    const mediaSubscription = addAudioPreservedListener(queue.request);
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         if (isNativeAvailable) startAudioPreservation();
@@ -66,6 +68,7 @@ export function usePreservedMedia(kind: MediaKind | readonly MediaKind[]) {
     });
 
     return () => {
+      queue.cancel();
       mediaSubscription.remove();
       appStateSubscription.remove();
     };
