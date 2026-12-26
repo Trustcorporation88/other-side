@@ -159,6 +159,7 @@ internal object WhatsAppAudioPreserver {
   }
   /** A varredura e o observador podem ver o mesmo arquivo. Só um copia por vez. */
   private val copyLock = Any()
+  private val REACTION = Regex("""^\s*(?:reagiu com|reacted)\b""", RegexOption.IGNORE_CASE)
   /** O cálculo das fotos lê mensagens e índice juntos. Dois ao mesmo tempo gravariam um por cima do outro. */
   private val imageLinkLock = Any()
   /** Busca de PDF por nome/MediaStore não pode engolir a fila de fotos do worker. */
@@ -1243,6 +1244,8 @@ internal object WhatsAppAudioPreserver {
 
   internal fun isPhotoNotice(record: CapturedNotification): Boolean {
     if (NotificationVideo.isStickerNotice(record.message)) return false
+    // 'Reagiu com ❤️ a: "📷 Foto"' cita uma foto antiga. Não chega arquivo nenhum com ela.
+    if (REACTION.containsMatchIn(record.message)) return false
     return record.attachmentKind == PreservedAudio.KIND_IMAGE ||
       NotificationVideo.isImageNotice(record.message)
   }
@@ -1253,8 +1256,11 @@ internal object WhatsAppAudioPreserver {
    */
   internal fun relinkNoticeImages(context: Context) = synchronized(imageLinkLock) {
     val notices = OtherSideNotificationStore.getAll(context)
-    val links = NoticeImageLinker.link(notices, PreservedAudioStore.getAll(context))
-    val changed = PreservedAudioStore.relink(context, links)
+    val media = PreservedAudioStore.getAll(context)
+    val byTime = NoticeImageLinker.link(notices, media)
+    val byNumber = NoticeNumberLinker.link(notices, media, byTime)
+    val links = byTime + byNumber
+    val changed = PreservedAudioStore.relink(context, links, byNumber.keys)
     val module = OtherSideNotificationCaptureModule.getInstance()
     // Uma correção grande não precisa de um evento por foto: a tela relê tudo a cada aviso.
     changed.firstOrNull()?.let { module?.emitAudioPreserved(it) }

@@ -784,3 +784,11 @@ test('mensagem recebida com o celular offline liga pela hora em que o aviso apar
   const links = linkMessagesToMedia([card], [media('foto', 'IMG-20261114-WA0001.jpg', 'image', 45, { messageId: 'm' })]);
   assert.equal(links.mediaByMessage.get('m'), 'foto');
 });
+
+test('foto atrasada que o nativo ligou pelo número aparece no cartão mesmo horas depois', () => {
+  const card = message('m', '📷 Enviou uma foto', 0);
+  const late = media('foto', 'IMG-20261114-WA0100.jpg', 'image', 300, { messageId: 'm', exactLink: true });
+  const first = mergeLinks([card], [late], { mediaByMessage: {}, media: {} });
+  assert.equal(first.mediaByMessage.get('m'), 'foto');
+  assert.equal(mergeLinks([card], [], first.stored).mediaByMessage.get('m'), 'foto');
+});

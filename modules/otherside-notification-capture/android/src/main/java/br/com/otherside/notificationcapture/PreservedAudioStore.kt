@@ -23,6 +23,8 @@ internal data class PreservedAudio(
   val fileModifiedAt: Long = 0L,
   /** O arquivo veio dentro do próprio aviso: a ligação é certa e nunca é recalculada. */
   val exactLink: Boolean = false,
+  /** Ligada pelo número do WhatsApp ([NoticeNumberLinker]). O horário do arquivo é bem depois do da mensagem. */
+  val orderLink: Boolean = false,
 ) {
   fun toMap(): Map<String, Any> = mapOf(
     "id" to id,
@@ -40,6 +42,7 @@ internal data class PreservedAudio(
     "messageId" to messageId,
     "fileModifiedAt" to fileModifiedAt,
     "exactLink" to exactLink,
+    "orderLink" to orderLink,
   )
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -57,6 +60,7 @@ internal data class PreservedAudio(
     if (messageId.isNotEmpty()) put("messageId", messageId)
     if (fileModifiedAt > 0L) put("fileModifiedAt", fileModifiedAt)
     if (exactLink) put("exactLink", true)
+    if (orderLink) put("orderLink", true)
   }
 
   companion object {
@@ -83,6 +87,7 @@ internal data class PreservedAudio(
       messageId = json.optString("messageId", ""),
       fileModifiedAt = json.optLong("fileModifiedAt"),
       exactLink = json.optBoolean("exactLink", false),
+      orderLink = json.optBoolean("orderLink", false),
     )
   }
 }
@@ -175,8 +180,13 @@ internal object PreservedAudioStore {
   /**
    * Troca a mensagem de várias fotos numa gravação só e devolve as que mudaram.
    * Uma foto que acabou de ganhar ligação certa pelo aviso não é mexida.
+   * [byNumber] são as ligadas pelo número do WhatsApp.
    */
-  fun relink(context: Context, links: Map<String, String>): List<PreservedAudio> = synchronized(lock) {
+  fun relink(
+    context: Context,
+    links: Map<String, String>,
+    byNumber: Set<String> = emptySet(),
+  ): List<PreservedAudio> = synchronized(lock) {
     val current = loaded(context)
     val changed = ArrayList<PreservedAudio>()
     for (index in 0 until current.length()) {
@@ -189,6 +199,7 @@ internal object PreservedAudioStore {
         if (fileAt > 0L) record.put("fileModifiedAt", fileAt)
       }
       record.put("messageId", next)
+      if (record.optString("id") in byNumber) record.put("orderLink", true) else record.remove("orderLink")
       changed.add(PreservedAudio.fromJson(record))
     }
     if (changed.isNotEmpty()) store(context, current)
