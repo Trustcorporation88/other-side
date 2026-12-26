@@ -318,7 +318,7 @@ internal object MediaDiagnosticReport {
         }
         val seekNote = when (kind) {
           PreservedAudio.KIND_DOCUMENT -> documentSeekNote(context, notice, fileName, now)
-          PreservedAudio.KIND_IMAGE -> imageSeekNote(notice, preserved, now)
+          PreservedAudio.KIND_IMAGE -> imageSeekNote(context, notice, preserved, now)
           else -> ""
         }
         line(
@@ -370,7 +370,7 @@ internal object MediaDiagnosticReport {
       val linked = byMessageId[notice.id].orEmpty()
       val seekNote = when (kind) {
         PreservedAudio.KIND_DOCUMENT -> documentSeekNote(context, notice, fileName, now)
-        PreservedAudio.KIND_IMAGE -> imageSeekNote(notice, preserved, now)
+        PreservedAudio.KIND_IMAGE -> imageSeekNote(context, notice, preserved, now)
         else -> ""
       }
       line(
@@ -405,54 +405,39 @@ internal object MediaDiagnosticReport {
   }
 
   private fun imageSeekNote(
+    context: Context,
     notice: CapturedNotification,
     preserved: List<PreservedAudio>,
     now: Long,
   ): String {
     if (notice.audioStatus == AudioAttachmentDiagnostics.SAVED) return "saved"
+    val owners = OtherSideNotificationStore.getAll(context).associateBy { it.id }
+    val times = listOf(notice.receivedAt, notice.seenAt).filter { it > 0L }
     val near = preserved
       .filter { it.kind == PreservedAudio.KIND_IMAGE }
-      .filter {
-        WhatsAppAudioPreserver.accountsCompatible(
-          notice.packageName,
-          path = PartialCopyDedup.sourcePathOf(it.sourceKey).orEmpty(),
-          filePackage = it.sourcePackage,
-        )
-      }
       .map { media ->
-        val moment = maxOf(media.originalModifiedAt, media.preservedAt)
-        val sameAccount = WhatsAppAudioPreserver.accountsCompatible(
+        val fileAt = if (media.fileModifiedAt > 0L) media.fileModifiedAt else media.originalModifiedAt
+        media to times.minOf { kotlin.math.abs(fileAt - it) }
+      }
+      .sortedBy { it.second }
+      .take(5)
+    if (near.isEmpty()) return "no_preserved_images;ageMs=${now - notice.receivedAt}"
+    return near.joinToString(";") { (media, distance) ->
+      val owner = owners[media.messageId]
+      val reason = when {
+        !WhatsAppAudioPreserver.accountsCompatible(
           notice.packageName,
           path = PartialCopyDedup.sourcePathOf(media.sourceKey).orEmpty(),
           filePackage = media.sourcePackage,
-        )
-        val decision = NoticeImageMatch.decideHit(
-          hitMoment = moment,
-          noticeReceivedAt = notice.receivedAt,
-          sameAccount = sameAccount,
-        )
-        val originOk = WhatsAppAudioPreserver.imageOriginAllowedForNotice(
-          media.origin,
-          moment,
-          notice.receivedAt,
-        )
-        val accepts = decision.accepts && originOk
-        val reason = when {
-          accepts -> decision.reason
-          !sameAccount -> "account_mismatch"
-          !originOk -> "origin_sent"
-          else -> decision.reason
-        }
-        Triple(media, moment, accepts to reason)
+        ) -> "account_mismatch"
+        distance > NoticeImageLinker.WINDOW_MS -> "time_window"
+        media.messageId.isNotBlank() -> "linked_to_other"
+        media.origin == PreservedAudio.ORIGIN_SENT -> "origin_sent"
+        else -> "ambiguous"
       }
-      .sortedBy { kotlin.math.abs(it.second - notice.receivedAt) }
-      .take(5)
-    if (near.isEmpty()) return "no_preserved_images;ageMs=${now - notice.receivedAt}"
-    return near.joinToString(";") { (media, moment, result) ->
-      val (accepts, reason) = result
-      "name=${media.fileName} moment=${fmt(moment)} origin=${media.origin} " +
-        "messageId=${media.messageId.ifBlank { "-" }} accepts=$accepts reason=$reason " +
-        "deltaMs=${moment - notice.receivedAt}"
+      "name=${media.fileName} distanceMs=$distance origin=${media.origin} exact=${NoticeImageLinker.isExact(media)} " +
+        "messageId=${media.messageId.take(12).ifBlank { "-" }} ownerAt=${owner?.let { fmt(it.receivedAt) } ?: "-"} " +
+        "accepts=false reason=$reason"
     }
   }
 

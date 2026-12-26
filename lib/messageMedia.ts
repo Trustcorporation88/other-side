@@ -6,8 +6,10 @@
  * Foto, áudio e documento continuam pelo texto ("📷 Foto", "🎤 Mensagem de voz (0:12)",
  * "📄 Contrato.pdf") e pelo horário em que o WhatsApp gravou o arquivo. Por isso:
  * - documento: o nome do arquivo aparece no aviso e vira ligação exata;
- * - foto, áudio e vídeo: o arquivo do mesmo tipo e da mesma conta (WhatsApp ou Business) gravado
- *   mais perto do aviso, dentro de uma janela, um arquivo por mensagem e na mesma ordem.
+ * - áudio e vídeo: o arquivo do mesmo tipo e da mesma conta (WhatsApp ou Business) gravado
+ *   mais perto do aviso, dentro de uma janela, um arquivo por mensagem e na mesma ordem;
+ * - foto: só o código nativo decide (NoticeImageLinker.kt), porque ele vê o aviso e a pasta.
+ *   Aqui a foto sem `messageId` fica sem dono. Duas regras diferentes trocavam as fotos.
  *
  * Sem dependências do Expo para rodar nos testes do Node.
  */
@@ -26,6 +28,8 @@ export type LinkMessage = {
   sender: string;
   message: string;
   receivedAt: number;
+  /** Quando o aviso apareceu no aparelho. Com o celular sem internet, é bem depois de `receivedAt`. */
+  seenAt?: number;
   packageName: string;
   /** "video" quando o aviso trouxe o arquivo, mesmo com uma legenda qualquer. */
   attachmentKind?: string;
@@ -44,6 +48,8 @@ export type LinkMedia = {
   origin?: string;
   /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
   messageId?: string;
+  /** O arquivo veio dentro do aviso. Não precisa conferir o horário. */
+  exactLink?: boolean;
   /** Quando o OtherSide copiou o arquivo. Serve de fallback se `moment` estiver longe do aviso. */
   preservedAt?: number;
   /** Horário real do arquivo. Foto usa este valor, não `preservedAt` nem horário reescrito. */
@@ -154,9 +160,11 @@ export function imageFileTime(media: Pick<LinkMedia, 'moment' | 'fileModifiedAt'
   return media.fileModifiedAt && media.fileModifiedAt > 0 ? media.fileModifiedAt : media.moment;
 }
 
-function imageFileInWindow(fileAt: number, receivedAt: number): boolean {
-  const delta = fileAt - receivedAt;
-  return delta >= -MEDIA_BEFORE_MS && delta <= MEDIA_PRESERVE_AFTER_MS;
+/** A foto é gravada junto com a mensagem. Fora disso a ligação guardada é de uma versão antiga e errada. */
+function imageFileInWindow(fileAt: number, message: Pick<LinkMessage, 'receivedAt' | 'seenAt'>): boolean {
+  return [message.receivedAt, message.seenAt ?? 0].some(
+    (moment) => moment > 0 && Math.abs(fileAt - moment) <= MEDIA_BEFORE_MS,
+  );
 }
 
 function imageFileKey(media: Pick<LinkMedia, 'fileName' | 'sizeBytes' | 'sourcePath'>): string {
@@ -359,14 +367,6 @@ function pairCost(message: LinkMessage, media: LinkMedia, kind: LinkableKind, do
 
   if (!sameDayByName(media, message.receivedAt)) return null;
 
-  // Foto: só o horário real do arquivo. preservedAt e moment reescrito não entram.
-  if (kind === 'image') {
-    const fileAt = imageFileTime(media);
-    const delta = fileAt - message.receivedAt;
-    if (delta < -MEDIA_BEFORE_MS || delta > MEDIA_AFTER_MS) return null;
-    return { message, media: { ...media, moment: fileAt }, cost: delta >= 0 ? delta : -delta * 2, exact: false };
-  }
-
   let best: Pair | null = null;
   for (const moment of linkingMoments(media)) {
     const delta = moment - message.receivedAt;
@@ -403,7 +403,7 @@ export function linkMessagesToMedia(
     if (!mediaMatchesNotice(message, item)) continue;
     if (item.kind === 'image') {
       if (isStickerNotice(message.message)) continue;
-      if (!imageFileInWindow(imageFileTime(item), message.receivedAt)) continue;
+      if (!item.exactLink && !imageFileInWindow(imageFileTime(item), message)) continue;
     }
     const list = directByMessage.get(targetId);
     if (list) list.push(item);
@@ -452,7 +452,7 @@ export function linkMessagesToMedia(
   for (const message of messages) {
     if (chosen.has(message.id)) continue;
     const kind = messageMediaKind(message.message, message.attachmentKind);
-    if (!kind) continue;
+    if (!kind || kind === 'image') continue;
     const docName = kind === 'document' ? documentNameFromMessage(message.message) : null;
     const candidates = byKind.get(kind) ?? [];
     const start = docName ? 0 : firstAtOrAfter(candidates, message.receivedAt - MEDIA_BEFORE_MS);
@@ -468,10 +468,8 @@ export function linkMessagesToMedia(
   pairs.sort((a, b) => a.cost - b.cost || a.media.id.localeCompare(b.media.id));
   for (const pair of pairs) {
     if (chosen.has(pair.message.id) || usedMedia.has(pair.media.id)) continue;
-    if (pair.media.kind === 'image' && claimedFiles.has(imageFileKey(pair.media))) continue;
     chosen.set(pair.message.id, pair);
     usedMedia.add(pair.media.id);
-    if (pair.media.kind === 'image') claimedFiles.add(imageFileKey(pair.media));
   }
 
   keepChronologicalOrder(chosen);
@@ -539,19 +537,20 @@ function keepChronologicalOrder(chosen: Map<string, Pair>): void {
 }
 
 /**
- * O WhatsApp junta mensagens iguais do mesmo contato ("📷 Foto" três vezes) num só aviso, e o
- * OtherSide guarda uma só mensagem. As outras fotos da sequência ficam com o mesmo remetente.
+ * O WhatsApp junta mensagens iguais do mesmo contato ("🎤 Mensagem de voz" três vezes) num só aviso,
+ * e o OtherSide guarda uma só mensagem. Os outros áudios da sequência ficam com o mesmo remetente.
+ * Foto não entra: a seguinte costuma ser de outra pessoa e aparecia com o nome errado.
  */
 function attributeBursts(
   media: readonly LinkMedia[],
   chosen: Map<string, Pair>,
   senderByMedia: Map<string, MediaSender>,
 ): void {
-  const anchors = [...chosen.values()].filter((pair) => pair.media.kind !== 'document');
+  const anchors = [...chosen.values()].filter((pair) => pair.media.kind !== 'document' && pair.media.kind !== 'image');
   if (anchors.length === 0) return;
   for (const item of media) {
     const itemSent = item.origin === 'sent';
-    if (senderByMedia.has(item.id) || item.kind === 'document') continue;
+    if (senderByMedia.has(item.id) || item.kind === 'document' || item.kind === 'image') continue;
     if (itemSent && item.kind !== 'video') continue;
     let best: Pair | null = null;
     let bestGap = Infinity;
@@ -603,6 +602,17 @@ export function mergeLinks(
   currentMedia: readonly LinkMedia[],
   stored: StoredLinks,
 ): MergedLinks {
+  const messagesById = new Map(messages.map((item) => [item.id, item]));
+  const currentIds = new Set(currentMedia.map((item) => item.id));
+  /** Foto ainda no aparelho: vale o que o nativo diz agora, não o que foi guardado antes. */
+  const staleImage = (mediaId: string, messageId: string): boolean => {
+    const item = mediaById.get(mediaId);
+    if (item?.kind !== 'image') return false;
+    if ((item.exactLink || currentIds.has(mediaId)) && item.messageId !== messageId) return true;
+    if (item.exactLink) return false;
+    const message = messagesById.get(messageId);
+    return message != null && (isStickerNotice(message.message) || !imageFileInWindow(imageFileTime(item), message));
+  };
   const mediaById = new Map<string, LinkMedia>();
   const currentBySource = new Map<string, string>();
   for (const item of currentMedia) {
@@ -630,11 +640,9 @@ export function mergeLinks(
   for (const [messageId, storedId] of Object.entries(stored.mediaByMessage)) {
     const mediaId = replacedBy.get(storedId) ?? storedId;
     if (mediaByMessage.has(messageId) || usedMedia.has(mediaId) || !mediaById.has(mediaId)) continue;
-    const message = messages.find((item) => item.id === messageId);
+    if (staleImage(mediaId, messageId)) continue;
     const media = mediaById.get(mediaId);
-    if (message && media?.kind === 'image') {
-      if (isStickerNotice(message.message)) continue;
-      if (!imageFileInWindow(imageFileTime(media), message.receivedAt)) continue;
+    if (messagesById.has(messageId) && media?.kind === 'image') {
       const already = [...mediaByMessage.values()].some((id) => {
         const other = mediaById.get(id);
         return other?.kind === 'image' && imageFileKey(other) === imageFileKey(media);
@@ -646,7 +654,9 @@ export function mergeLinks(
   }
   for (const [storedId, item] of Object.entries(stored.media)) {
     const id = replacedBy.get(storedId) ?? storedId;
-    if (!senderByMedia.has(id) && item.sender) senderByMedia.set(id, item.sender);
+    if (!senderByMedia.has(id) && item.sender && !staleImage(id, item.sender.messageId)) {
+      senderByMedia.set(id, item.sender);
+    }
   }
 
   const keep = [...new Set([...senderByMedia.keys(), ...mediaByMessage.values()])]
@@ -667,6 +677,7 @@ export function mergeLinks(
       sourcePackage: item.sourcePackage,
       origin: item.origin,
       ...(item.messageId ? { messageId: item.messageId } : {}),
+      ...(item.exactLink ? { exactLink: true } : {}),
       ...(item.preservedAt ? { preservedAt: item.preservedAt } : {}),
       ...(item.fileModifiedAt ? { fileModifiedAt: item.fileModifiedAt } : {}),
       ...(item.sourcePath ? { sourcePath: item.sourcePath } : {}),

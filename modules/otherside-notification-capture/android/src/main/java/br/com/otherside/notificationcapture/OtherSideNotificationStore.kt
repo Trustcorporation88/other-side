@@ -23,6 +23,10 @@ internal data class CapturedNotification(
   val systemProgress: Boolean = false,
   /** Vídeo que esta conta enviou. A busca usa a pasta Enviados. */
   val outgoing: Boolean = false,
+  /** Quando o aviso apareceu neste aparelho. A mensagem pode ser bem mais antiga (celular sem internet). */
+  val seenAt: Long = 0L,
+  /** Prévia sem o horário da mensagem. Some quando a mensagem original está guardada. */
+  val summaryCopy: Boolean = false,
 ) {
   fun toMap(): Map<String, Any> = mapOf(
     "id" to id,
@@ -38,6 +42,7 @@ internal data class CapturedNotification(
     "attachmentKind" to attachmentKind,
     "systemProgress" to systemProgress,
     "outgoing" to outgoing,
+    "seenAt" to seenAt,
   )
 
   fun toJson(): JSONObject = JSONObject().apply {
@@ -54,6 +59,8 @@ internal data class CapturedNotification(
     put("attachmentKind", attachmentKind)
     put("systemProgress", systemProgress)
     put("outgoing", outgoing)
+    if (seenAt > 0L) put("seenAt", seenAt)
+    if (summaryCopy) put("summaryCopy", true)
   }
 
   companion object {
@@ -75,6 +82,8 @@ internal data class CapturedNotification(
       attachmentKind = json.optString("attachmentKind"),
       systemProgress = json.optBoolean("systemProgress", false),
       outgoing = json.optBoolean("outgoing", false),
+      seenAt = json.optLong("seenAt"),
+      summaryCopy = json.optBoolean("summaryCopy", false),
     )
   }
 }
@@ -260,7 +269,10 @@ internal object OtherSideNotificationStore {
         items.add(GroupUnreadConversation.normalize(CapturedNotification.fromJson(it)))
       }
     }
-    val collapsed = collapseUnreadSuffixOnly(context, items)
+    val originals = SummaryCopy.collapse(items) { from, to ->
+      PreservedAudioStore.remapMessageId(context, from, to)
+    }
+    val collapsed = collapseUnreadSuffixOnly(context, originals)
     val seen = HashSet<String>()
     return JSONArray().apply {
       for (notice in collapsed) {

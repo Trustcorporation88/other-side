@@ -29,6 +29,7 @@ function message(id: string, text: string, minutes: number, extra: Partial<LinkM
     sender: extra.sender ?? 'Ana',
     message: text,
     receivedAt: extra.receivedAt ?? BASE + minutes * MIN,
+    seenAt: extra.seenAt,
     packageName: extra.packageName ?? 'com.whatsapp',
     attachmentKind: extra.attachmentKind,
     outgoing: extra.outgoing,
@@ -45,6 +46,7 @@ function media(id: string, fileName: string, kind: string, minutes: number, extr
     sourcePackage: extra.sourcePackage ?? 'com.whatsapp',
     origin: extra.origin ?? 'received',
     messageId: extra.messageId,
+    exactLink: extra.exactLink,
     preservedAt: extra.preservedAt,
     fileModifiedAt: extra.fileModifiedAt,
     sourcePath: extra.sourcePath,
@@ -172,7 +174,7 @@ test('liga cada mensagem ao arquivo mais próximo do mesmo tipo', () => {
   const links = linkMessagesToMedia(
     [message('m-foto', '📷 Foto', 0), message('m-audio', '🎤 Mensagem de voz (0:10)', 1, { sender: 'Caio', conversation: 'Caio' })],
     [
-      media('img', 'IMG-20261114-WA0001.jpg', 'image', 0.2),
+      media('img', 'IMG-20261114-WA0001.jpg', 'image', 0.2, { messageId: 'm-foto' }),
       media('aud', 'PTT-20261114-WA0002.opus', 'audio', 1.1),
       media('img-velha', 'IMG-20261114-WA0000.jpg', 'image', -40),
     ],
@@ -183,13 +185,13 @@ test('liga cada mensagem ao arquivo mais próximo do mesmo tipo', () => {
   assert.equal(links.senderByMedia.has('img-velha'), false);
 });
 
-test('fotos seguidas de pessoas diferentes ficam na ordem de chegada', () => {
+test('áudios seguidos de pessoas diferentes ficam na ordem de chegada', () => {
   const links = linkMessagesToMedia(
     [
-      message('ana', '📷 Foto', 0, { sender: 'Ana', conversation: 'Ana' }),
-      message('bia', '📷 Foto', 1, { sender: 'Bia', conversation: 'Bia' }),
+      message('ana', '🎤 Mensagem de voz (0:10)', 0, { sender: 'Ana', conversation: 'Ana' }),
+      message('bia', '🎤 Mensagem de voz (0:12)', 1, { sender: 'Bia', conversation: 'Bia' }),
     ],
-    [media('primeira', 'IMG-20261114-WA0010.jpg', 'image', 0.9), media('segunda', 'IMG-20261114-WA0011.jpg', 'image', 1.2)],
+    [media('primeira', 'PTT-20261114-WA0010.opus', 'audio', 0.9), media('segunda', 'PTT-20261114-WA0011.opus', 'audio', 1.2)],
   );
   assert.equal(links.mediaByMessage.get('ana'), 'primeira');
   assert.equal(links.mediaByMessage.get('bia'), 'segunda');
@@ -285,13 +287,13 @@ test('documento liga pelo nome mesmo baixado horas depois', () => {
   assert.equal(links.mediaByMessage.get('outro'), 'boleto');
 });
 
-test('fotos repetidas do mesmo contato herdam o remetente da mensagem', () => {
+test('áudios repetidos do mesmo contato herdam o remetente da mensagem', () => {
   const links = linkMessagesToMedia(
-    [message('ana', '📷 Foto', 0)],
+    [message('ana', '🎤 Mensagem de voz (0:03)', 0)],
     [
-      media('f1', 'IMG-20261114-WA0001.jpg', 'image', 0.1),
-      media('f2', 'IMG-20261114-WA0002.jpg', 'image', 0.3),
-      media('longe', 'IMG-20261114-WA0003.jpg', 'image', 20),
+      media('f1', 'PTT-20261114-WA0001.opus', 'audio', 0.1),
+      media('f2', 'PTT-20261114-WA0002.opus', 'audio', 0.3),
+      media('longe', 'PTT-20261114-WA0003.opus', 'audio', 20),
     ],
   );
   assert.equal(links.mediaByMessage.get('ana'), 'f1');
@@ -381,12 +383,12 @@ test('rótulo do remetente inclui o grupo só quando difere', () => {
 test('cópia cortada trocada pela inteira mantém a ligação e o remetente', () => {
   const first = mergeLinks(
     [message('m', '📷 Foto', 0, { sender: 'Bruno', conversation: 'Grupo VIP' })],
-    [media('cortada', 'IMG-20261114-WA0071.jpg', 'image', 0.1, { sizeBytes: 65536 })],
+    [media('cortada', 'IMG-20261114-WA0071.jpg', 'image', 0.1, { sizeBytes: 65536, messageId: 'm' })],
     { mediaByMessage: {}, media: {} },
   );
   assert.equal(first.stored.mediaByMessage.m, 'cortada');
 
-  const later = mergeLinks([], [media('inteira', 'IMG-20261114-WA0071.jpg', 'image', 0.1, { sizeBytes: 250000 })], first.stored);
+  const later = mergeLinks([], [media('inteira', 'IMG-20261114-WA0071.jpg', 'image', 0.1, { sizeBytes: 250000, messageId: 'm' })], first.stored);
   assert.equal(later.mediaByMessage.get('m'), 'inteira');
   assert.equal(later.senderByMedia.get('inteira')?.sender, 'Bruno');
   assert.equal(later.mediaById.has('cortada'), false);
@@ -587,7 +589,7 @@ test('Business grupo: Enviou uma foto liga por messageId (carimbo nativo pós-#5
   assert.equal(links.mediaByMessage.get('grp-foto'), 'img-grp');
 });
 
-test('Business grupo: Enviou uma foto liga por horário quando a cópia não tem messageId', () => {
+test('foto que o nativo não ligou fica sem dono, mesmo perto do aviso', () => {
   const card = message('grp-foto-2', '📷 Enviou uma foto', 0, {
     conversation: 'Sapato de futebol brasileiro grupo vip Grupo 1',
     sender: 'Moira Younan (Vendedor chines)',
@@ -600,7 +602,8 @@ test('Business grupo: Enviou uma foto liga por horário quando a cópia não tem
     preservedAt: BASE + 1 * MIN,
   });
   const links = linkMessagesToMedia([card], [file]);
-  assert.equal(links.mediaByMessage.get('grp-foto-2'), 'img-near');
+  assert.equal(links.mediaByMessage.has('grp-foto-2'), false);
+  assert.equal(links.senderByMedia.has('img-near'), false);
 });
 
 test('diagnóstico 1222: figurinha 70e209acc7bc não abre IMG-20261221-WA0137.jpg', () => {
@@ -735,4 +738,49 @@ test('um JPEG na janela fica com um cartão só', () => {
   const links = linkMessagesToMedia([first, second], files);
   const opened = [first, second].filter((card) => links.mediaByMessage.has(card.id));
   assert.equal(opened.length, 1);
+});
+
+test('foto trocada numa versão antiga sai do contato errado e vai para o certo', () => {
+  const wrong = message('grupo-a', '📷 Enviou uma foto', 0, { conversation: 'Republica', sender: 'Marcos' });
+  const right = message('grupo-b', '📷 Enviou uma foto', 5.5, { conversation: 'Futebol', sender: 'Carlos' });
+  const file = media('foto', 'IMG-20261114-WA0103.jpg', 'image', 5.5);
+  const before = mergeLinks([wrong, right], [{ ...file, messageId: 'grupo-a', exactLink: true }], {
+    mediaByMessage: {},
+    media: {},
+  });
+  assert.equal(before.stored.mediaByMessage['grupo-a'], 'foto');
+
+  const fixed = mergeLinks([wrong, right], [{ ...file, messageId: 'grupo-b' }], before.stored);
+  assert.equal(fixed.mediaByMessage.has('grupo-a'), false);
+  assert.equal(fixed.mediaByMessage.get('grupo-b'), 'foto');
+  assert.equal(fixed.senderByMedia.get('foto')?.sender, 'Carlos');
+
+  const unknown = mergeLinks([wrong, right], [file], before.stored);
+  assert.equal(unknown.mediaByMessage.size, 0);
+  assert.equal(unknown.senderByMedia.has('foto'), false);
+});
+
+test('vínculo antigo de foto que já saiu do aparelho só fica se o horário combinar', () => {
+  const card = message('m', '📷 Enviou uma foto', 0);
+  const stored = (minutes: number) => ({
+    mediaByMessage: { m: 'foto' },
+    media: {
+      foto: {
+        ...media('foto', 'IMG-20261114-WA0001.jpg', 'image', minutes),
+        sender: {
+          messageId: 'm', sender: 'Ana', conversation: 'Ana', packageName: 'com.whatsapp', receivedAt: BASE, exact: true,
+        },
+      },
+    },
+  });
+  assert.equal(mergeLinks([card], [], stored(0.5)).mediaByMessage.get('m'), 'foto');
+  const late = mergeLinks([card], [], stored(55));
+  assert.equal(late.mediaByMessage.has('m'), false);
+  assert.equal(late.senderByMedia.has('foto'), false);
+});
+
+test('mensagem recebida com o celular offline liga pela hora em que o aviso apareceu', () => {
+  const card = message('m', '📷 Enviou uma foto', 0, { seenAt: BASE + 45 * MIN });
+  const links = linkMessagesToMedia([card], [media('foto', 'IMG-20261114-WA0001.jpg', 'image', 45, { messageId: 'm' })]);
+  assert.equal(links.mediaByMessage.get('m'), 'foto');
 });

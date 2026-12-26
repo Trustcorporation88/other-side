@@ -96,10 +96,7 @@ class Diagnostico1222PhotoLinkTest {
       ),
     )
 
-    WhatsAppAudioPreserver.seekNoticeImages(
-      context,
-      listOf(NoticeImageMatch.Notice("com.whatsapp.w4b", noticeAt, noticeId)),
-    )
+    WhatsAppAudioPreserver.relinkNoticeImages(context)
 
     assertEquals("", PreservedAudioStore.find(context, "img-wa0137")?.messageId)
     assertTrue(
@@ -117,9 +114,6 @@ class Diagnostico1222PhotoLinkTest {
     val fileAt = clock(22, 10, 42, 39)
     val noticeId = "865d83015639"
     assertTrue(noticeAt - fileAt == 91L * 60L * 1000L + 19_000L)
-    assertFalse(
-      NoticeImageMatch.decideHit(fileAt, noticeAt, sameAccount = true).accepts,
-    )
 
     assertTrue(
       OtherSideNotificationStore.save(
@@ -147,10 +141,7 @@ class Diagnostico1222PhotoLinkTest {
       ),
     )
 
-    WhatsAppAudioPreserver.seekNoticeImages(
-      context,
-      listOf(NoticeImageMatch.Notice("com.whatsapp", noticeAt, noticeId)),
-    )
+    WhatsAppAudioPreserver.relinkNoticeImages(context)
 
     assertEquals("", PreservedAudioStore.find(context, "img-wa0024")?.messageId)
   }
@@ -194,7 +185,7 @@ class Diagnostico1222PhotoLinkTest {
       )
     }
 
-    WhatsAppAudioPreserver.unlinkInvalidImageLinks(context)
+    WhatsAppAudioPreserver.relinkNoticeImages(context)
 
     val stillLinked = PreservedAudioStore.getAll(context).count {
       it.fileName == "IMG-20261222-WA0024.jpg" && it.messageId.isNotBlank()

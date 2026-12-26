@@ -67,10 +67,7 @@ class Diagnostico1748PhotoRelinkTest {
       ),
     )
 
-    WhatsAppAudioPreserver.seekNoticeImages(
-      context,
-      listOf(NoticeImageMatch.Notice("com.whatsapp.w4b", noticeAt, noticeId)),
-    )
+    WhatsAppAudioPreserver.relinkNoticeImages(context)
 
     assertEquals(
       AudioAttachmentDiagnostics.SAVED,
@@ -79,27 +76,6 @@ class Diagnostico1748PhotoRelinkTest {
     assertEquals(
       noticeId,
       PreservedAudioStore.find(context, "img-wa0100")?.messageId,
-    )
-  }
-
-  @Test
-  fun `1748 decideHit e origin Sent na janela curta`() {
-    assertTrue(
-      WhatsAppAudioPreserver.accountsCompatible("com.whatsapp.w4b", path = photoPath),
-    )
-    val decision = NoticeImageMatch.decideHit(
-      hitMoment = fileAt,
-      noticeReceivedAt = noticeAt,
-      sameAccount = true,
-    )
-    assertTrue(decision.accepts)
-    assertEquals("ok", decision.reason)
-    assertTrue(
-      WhatsAppAudioPreserver.imageOriginAllowedForNotice(
-        PreservedAudio.ORIGIN_SENT,
-        fileAt,
-        noticeAt,
-      ),
     )
   }
 }

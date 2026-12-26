@@ -56,3 +56,23 @@ test('depois de rodar, a fila aceita novo pedido, e cancelar descarta o pendente
   assert.equal(runs, 2);
   mock.timers.reset();
 });
+
+test('com a tela parada, a mensagem nova aparece na hora mesmo se a última atualização foi cara', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0;
+  let runs = 0;
+  const queue = createRefreshQueue(
+    () => {
+      runs += 1;
+      clock += 1_000;
+    },
+    { now: () => clock },
+  );
+  queue.request();
+  mock.timers.tick(250);
+  clock += 60_000;
+  queue.request();
+  mock.timers.tick(250);
+  assert.equal(runs, 2);
+  mock.timers.reset();
+});

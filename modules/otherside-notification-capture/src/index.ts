@@ -29,6 +29,8 @@ export type CapturedNotification = {
   systemProgress?: boolean;
   /** Vídeo que esta conta enviou. */
   outgoing?: boolean;
+  /** Quando o aviso apareceu no aparelho (pode ser bem depois da mensagem). */
+  seenAt?: number;
 };
 
 export type PreservedAudio = {
@@ -49,6 +51,8 @@ export type PreservedAudio = {
   kind: 'audio' | 'image' | 'document' | 'video';
   /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
   messageId?: string;
+  /** O arquivo veio dentro do aviso: a ligação é certa. */
+  exactLink?: boolean;
 };
 
 export type VideoAccessStatus = 'full' | 'partial' | 'none';

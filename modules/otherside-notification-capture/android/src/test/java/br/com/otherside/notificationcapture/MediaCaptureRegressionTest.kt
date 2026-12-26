@@ -373,10 +373,7 @@ class MediaCaptureRegressionTest {
       ),
     )
 
-    WhatsAppAudioPreserver.seekNoticeImages(
-      context,
-      listOf(NoticeImageMatch.Notice("com.whatsapp.w4b", at, "photo-16-15")),
-    )
+    WhatsAppAudioPreserver.relinkNoticeImages(context)
 
     assertEquals("photo-16-15", PreservedAudioStore.find(context, "img-orphan")?.messageId)
   }
@@ -423,10 +420,7 @@ class MediaCaptureRegressionTest {
       ),
     )
 
-    WhatsAppAudioPreserver.seekNoticeImages(
-      context,
-      listOf(NoticeImageMatch.Notice("com.whatsapp", at, "thief-notice")),
-    )
+    WhatsAppAudioPreserver.relinkNoticeImages(context)
 
     assertEquals("owner-notice", PreservedAudioStore.find(context, "img-owned")?.messageId)
     assertTrue(

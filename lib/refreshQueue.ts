@@ -10,25 +10,26 @@ type Options = {
 
 /**
  * Junta pedidos seguidos de atualização num só. Quanto mais cara a última atualização, maior
- * a pausa antes da próxima: numa varredura com centenas de arquivos a thread do JS continua
- * livre para responder ao toque.
+ * a pausa até a próxima. Se a tela já estava parada, a pausa já passou e a mensagem nova aparece
+ * na hora. Numa varredura com centenas de arquivos a thread do JS continua livre para o toque.
  */
 export function createRefreshQueue(run: () => void, options: Options = {}): RefreshQueue {
   const { minDelayMs = 250, maxDelayMs = 5_000, now = Date.now } = options;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastCostMs = 0;
+  let restUntil = 0;
 
   return {
     request() {
       if (timer) return;
-      const delay = Math.min(maxDelayMs, Math.max(minDelayMs, lastCostMs * 4));
+      const delay = Math.min(maxDelayMs, Math.max(minDelayMs, restUntil - now()));
       timer = setTimeout(() => {
         timer = null;
         const startedAt = now();
         try {
           run();
         } finally {
-          lastCostMs = now() - startedAt;
+          const endedAt = now();
+          restUntil = endedAt + (endedAt - startedAt) * 4;
         }
       }, delay);
     },

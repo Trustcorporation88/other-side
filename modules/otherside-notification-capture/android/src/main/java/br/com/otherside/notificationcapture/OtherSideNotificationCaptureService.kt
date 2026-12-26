@@ -68,10 +68,12 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
       )
       if (notices.isEmpty()) return
 
+      // Ao religar, o Android reentrega avisos antigos: vale a hora em que foram publicados.
+      val seenAt = System.currentTimeMillis().let { now -> if (sbn.postTime in 1..now) sbn.postTime else now }
       var needMediaScan = false
       val missedVideos = ArrayList<NoticeVideoMatch.Notice>()
       val missedDocuments = ArrayList<NoticeDocumentMatch.Notice>()
-      val missedImages = ArrayList<NoticeImageMatch.Notice>()
+      var hasPhoto = false
       val incoming = ArrayList<IncomingCapture>(notices.size)
       val hasOtherTextLines = notices.any { it.message.isNotBlank() }
       val fallbackText = bigText.trim().ifBlank { text.trim() }
@@ -150,11 +152,7 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
         ) {
           needMediaScan = true
         }
-        if (declaredImage && savedImage == null) {
-          missedImages.add(
-            NoticeImageMatch.Notice(sbn.packageName, kept.receivedAt, id),
-          )
-        }
+        if (declaredImage) hasPhoto = true
         if (declaredDocument && savedDocument == null) {
           NoticeDocumentMatch.fileNameFromMessage(kept.message)?.let { fileName ->
             missedDocuments.add(
@@ -189,6 +187,8 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
             declaredDocument -> PreservedAudio.KIND_DOCUMENT
             else -> ""
           },
+          seenAt = seenAt,
+          summaryCopy = kept.singleFallback,
         )
         for (piece in WhatsAppSystemNotice.capturesFor(
           sbn.packageName,
@@ -214,9 +214,7 @@ class OtherSideNotificationCaptureService : NotificationListenerService() {
       if (WhatsAppAudioPreserver.VIDEO_CAPTURE_ENABLED && missedVideos.isNotEmpty()) {
         WhatsAppAudioPreserver.watchForNoticeVideos(applicationContext, missedVideos)
       }
-      if (missedImages.isNotEmpty()) {
-        WhatsAppAudioPreserver.watchForNoticeImages(applicationContext, missedImages)
-      }
+      if (hasPhoto) WhatsAppAudioPreserver.watchForNoticeImages(applicationContext)
       if (missedDocuments.isNotEmpty()) {
         WhatsAppAudioPreserver.watchForNoticeDocuments(applicationContext, missedDocuments)
       }
