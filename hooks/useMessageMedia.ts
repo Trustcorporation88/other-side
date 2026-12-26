@@ -105,7 +105,7 @@ function toLinkMedia(item: PreservedAudio): LinkMedia {
     sourcePackage: item.sourcePackage,
     origin: item.origin,
     messageId: item.messageId || undefined,
-    exactLink: item.exactLink || undefined,
+    exactLink: item.exactLink || item.orderLink || undefined,
     preservedAt: preserved,
     fileModifiedAt: item.fileModifiedAt || undefined,
     sourcePath: sourcePathFromSourceKey(item.sourceKey),
