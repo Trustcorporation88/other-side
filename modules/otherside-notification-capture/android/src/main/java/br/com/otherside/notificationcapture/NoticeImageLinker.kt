@@ -8,6 +8,7 @@ import kotlin.math.abs
  * É melhor o cartão dizer que não sabe do que mostrar a foto de outra pessoa.
  *
  * Tudo é recalculado do zero a cada mudança. Um vínculo antigo errado se corrige sozinho.
+ * A foto baixada muito depois da mensagem é tratada em [NoticeNumberLinker].
  */
 internal object NoticeImageLinker {
   /** Com o download automático ligado, a foto chega junto com a mensagem. */
@@ -50,10 +51,14 @@ internal object NoticeImageLinker {
     val images = media.filter { it.kind == PreservedAudio.KIND_IMAGE }
     val result = HashMap<String, String>(images.size * 2)
     val settledCards = HashSet<String>()
+    // O arquivo que veio no aviso ganha de uma foto ligada só pelo número.
+    val exactCards = images.filter(::isExact).mapTo(HashSet()) { it.messageId }
     val settledFiles = HashSet<String>()
     val open = ArrayList<PreservedAudio>()
     for (item in images) {
-      val settled = item.messageId.isNotBlank() && (isExact(item) || item.messageId !in known)
+      val settled = item.messageId.isNotBlank() && (
+        isExact(item) || item.messageId !in known || (item.orderLink && item.messageId !in exactCards)
+      )
       if (!settled) {
         result[item.id] = ""
         open.add(item)

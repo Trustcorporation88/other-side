@@ -53,6 +53,8 @@ export type PreservedAudio = {
   messageId?: string;
   /** O arquivo veio dentro do aviso: a ligação é certa. */
   exactLink?: boolean;
+  /** Ligada pelo número do WhatsApp: foto baixada muito depois da mensagem. */
+  orderLink?: boolean;
 };
 
 export type VideoAccessStatus = 'full' | 'partial' | 'none';

@@ -435,7 +435,7 @@ internal object MediaDiagnosticReport {
         media.origin == PreservedAudio.ORIGIN_SENT -> "origin_sent"
         else -> "ambiguous"
       }
-      "name=${media.fileName} distanceMs=$distance origin=${media.origin} exact=${NoticeImageLinker.isExact(media)} " +
+      "name=${media.fileName} distanceMs=$distance origin=${media.origin} exact=${NoticeImageLinker.isExact(media)} order=${media.orderLink} " +
         "messageId=${media.messageId.take(12).ifBlank { "-" }} ownerAt=${owner?.let { fmt(it.receivedAt) } ?: "-"} " +
         "accepts=false reason=$reason"
     }

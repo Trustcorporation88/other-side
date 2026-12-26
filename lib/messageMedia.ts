@@ -48,7 +48,7 @@ export type LinkMedia = {
   origin?: string;
   /** Id da mensagem do WhatsApp ligada diretamente pelo código nativo, quando conhecido. */
   messageId?: string;
-  /** O arquivo veio dentro do aviso. Não precisa conferir o horário. */
+  /** O nativo tem certeza (veio no aviso ou pelo número do WhatsApp). Não precisa conferir o horário. */
   exactLink?: boolean;
   /** Quando o OtherSide copiou o arquivo. Serve de fallback se `moment` estiver longe do aviso. */
   preservedAt?: number;
